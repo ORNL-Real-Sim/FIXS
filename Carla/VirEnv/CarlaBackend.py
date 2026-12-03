@@ -96,7 +96,8 @@ class _FarVeh:
 class CarlaBackend(IVirEnvBackend):
     """Implements :class:`IVirEnvBackend` against the CARLA Python client API."""
 
-    _meshProbe = None                    # class default: noteWorldTicked runs on bare test instances
+    _meshProbe = None                    # class defaults: noteWorldTicked runs on bare test instances
+    _collisionPending = ()
 
     @property
     def carlaWorld(self):
@@ -192,6 +193,7 @@ class CarlaBackend(IVirEnvBackend):
         self._proxyBps = {}              # mesh -> configured static.prop.mesh blueprint
         self._meshProbe = None           # [(mesh, proxy id)] awaiting their first snapshot
         self._meshSub = {}               # mesh with no geometry -> the one used instead
+        self._collisionPending = []      # proxy ids CARLA did not list yet, retried after the tick
         self._farStats = dict(promoted=0, demoted=0, proxiesSpawned=0, handoverFailed=0,
                               peakActors=0, peakProxies=0, proxyFailed=0)
 
@@ -561,6 +563,8 @@ class CarlaBackend(IVirEnvBackend):
         in which a just-spawned ego has no pose -- see readEgoState.
         """
         self._egoAwaitingSnapshot = False
+        if self._collisionPending:
+            self._dropCollisions(self._collisionPending)
         if self._meshProbe:
             self._readProxyMeshes()
 
@@ -714,7 +718,18 @@ class CarlaBackend(IVirEnvBackend):
             self._proxyHome[res.actor_id] = k
             self._farStats['proxiesSpawned'] += 1
             out.append(res.actor_id)
+        self._dropCollisions([pid for pid in out if pid is not None])
         return out
+
+    def _dropCollisions(self, ids):
+        """Make proxies purely visual: no rays, sensors or physics bodies hit them.
+
+        One RPC per proxy (there is no batch command for it), once per proxy since they are pooled.
+        """
+        found = {a.id: a for a in self._world.get_actors(list(ids))} if ids else {}
+        self._collisionPending = [i for i in ids if i not in found]
+        for a in found.values():
+            a.set_collisions(False)
 
     def _spawnProxies(self, wanted):
         """[_FarVeh] -> None -- one batched spawn for every proxy the pool could not supply."""

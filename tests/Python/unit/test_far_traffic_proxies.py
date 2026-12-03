@@ -46,11 +46,15 @@ class _Actor:
         self.id = _Actor._next
         self.type_id = bpId
         self.attributes = dict(attrs or {})
+        self.collisions = True
         self.bounding_box = carla.BoundingBox(carla.Location(0.1, 0, 0.8),
                                               carla.Vector3D(extentX, 1.0, 0.8))
 
     def set_simulate_physics(self, on):
         pass
+
+    def set_collisions(self, on):
+        self.collisions = on
 
     def destroy(self):
         pass
@@ -328,3 +332,16 @@ def test_proxy_lands_its_own_nose_on_the_fixs_front(spawnCmd):
     # heading east is CARLA yaw 0, so the box front is location.x + bbox.location.x + extent.x
     assert tf.location.x + bb.location.x + bb.extent.x == pytest.approx(500.0)
     assert tf.location.z + bb.location.z - bb.extent.z == pytest.approx(0.0)
+
+
+def test_every_proxy_is_purely_visual(spawnCmd):
+    """Collisions off on each proxy, the pooled ones and those spawned later; never on a vehicle."""
+    world, client, be = _setup()
+    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
+    ids = _sameMesh(_meshOf('v1'), 3)
+    hs = [be.spawnVehicle('car', 'passenger', _pose(500.0 + 10 * k), i) for k, i in enumerate(ids)]
+    _step(be, dict([(ego, _pose(0.0))] + [(h, _pose(500.0 + 10 * k)) for k, h in enumerate(hs)]))
+    proxies = set(be._proxyHome)
+    assert len(proxies) > len(be._meshInfo)          # the startup set plus the two spawned now
+    assert all(world.byId[i].collisions is False for i in proxies)
+    assert be.actorOf(ego).collisions is True
