@@ -16,7 +16,8 @@ from CommonLib.VirEnv.IVirEnvBackend import kNoHandle, Pose
 
 carla = pytest.importorskip("carla", reason="needs the CARLA PythonAPI")
 from Carla.VirEnv.BridgeHelper import BridgeHelper              # noqa: E402
-from Carla.VirEnv.CarlaBackend import CarlaBackend              # noqa: E402
+from Carla.VirEnv.CarlaBackend import (CarlaBackend, kClientTimeoutS,  # noqa: E402
+                                        kMeshLoadTimeoutS)
 from Carla.VirEnv.FarTraffic import (PROXY_BLUEPRINT, NearFar,  # noqa: E402
                                      kProxyRole, proxyMeshFor)
 
@@ -97,9 +98,15 @@ class _Client:
     def __init__(self, world):
         self.world = world
         self.batches = []
+        self.timeout = None
+        self.batchTimeouts = []
+
+    def set_timeout(self, seconds):
+        self.timeout = seconds
 
     def apply_batch_sync(self, cmds, _flag):
         self.batches.append(list(cmds))
+        self.batchTimeouts.append(self.timeout)
         out = []
         for c in cmds:
             if isinstance(c, _Spawn):
@@ -345,3 +352,11 @@ def test_every_proxy_is_purely_visual(spawnCmd):
     assert len(proxies) > len(be._meshInfo)          # the startup set plus the two spawned now
     assert all(world.byId[i].collisions is False for i in proxies)
     assert be.actorOf(ego).collisions is True
+
+
+def test_mesh_probe_waits_out_a_cold_mesh_load_then_restores_the_timeout(spawnCmd):
+    world, client, be = _setup()
+    probe = next(i for i, b in enumerate(client.batches)
+                 if b and all(isinstance(c, _Spawn) and c.bp.id == PROXY_BLUEPRINT for c in b))
+    assert client.batchTimeouts[probe] == kMeshLoadTimeoutS
+    assert client.timeout == kClientTimeoutS

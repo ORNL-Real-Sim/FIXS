@@ -40,7 +40,7 @@ from CommonLib.VirEnv.VirEnvCore import VirEnvCore                       # noqa:
 
 if __package__:
     from .BridgeHelper import BridgeHelper
-    from .CarlaBackend import CarlaBackend
+    from .CarlaBackend import CarlaBackend, kClientTimeoutS
     from .CarlaViews import CarlaViews, ROLE_PREFIX
     from .FarTraffic import PROXY_BLUEPRINT, kProxyRole
 else:
@@ -50,7 +50,7 @@ else:
     # and a flat import gives it no parent package to resolve that against.
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from VirEnv.BridgeHelper import BridgeHelper
-    from VirEnv.CarlaBackend import CarlaBackend
+    from VirEnv.CarlaBackend import CarlaBackend, kClientTimeoutS
     from VirEnv.CarlaViews import CarlaViews, ROLE_PREFIX
     from VirEnv.FarTraffic import PROXY_BLUEPRINT, kProxyRole
 
@@ -241,7 +241,7 @@ def main(argv=None):
                   if virEnvOwnsEgo else None)
 
     client = carla.Client(cs['CarlaServerIP'], cs['CarlaServerPort'])
-    client.set_timeout(10.0)
+    client.set_timeout(kClientTimeoutS)
     print('Carla client %s / server %s'
           % (client.get_client_version(), client.get_server_version()))
     world = client.get_world()

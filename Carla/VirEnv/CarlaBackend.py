@@ -27,7 +27,12 @@ from .BridgeHelper import BridgeHelper                                  # noqa: 
 from .FarTraffic import (PROXY_BLUEPRINT, NearFar, kProxyMassKg,         # noqa: E402
                          kProxyRole, proxyMeshFor)
 
-__all__ = ['CarlaBackend', 'kZMismatchTolM', 'kZAuditStride']
+__all__ = ['CarlaBackend', 'kZMismatchTolM', 'kZAuditStride', 'kClientTimeoutS']
+
+#: The bridge's CARLA RPC timeout.
+kClientTimeoutS = 10.0
+#: The startup mesh probe's: an editor build loads each car mesh from disk on first use.
+kMeshLoadTimeoutS = 300.0
 
 #: Tolerance for the SUMO <-> CARLA per-vehicle z-alignment guard (#193
 #: placeholder). Above this, a teleported car is off the CARLA road surface enough
@@ -741,8 +746,12 @@ class CarlaBackend(IVirEnvBackend):
         meshes = sorted(set(proxyMeshFor(bpId, vClass)
                             for vClass, pool in BridgeHelper._BY_VCLASS.items()
                             for bpId in pool) - {''})
-        self._meshProbe = [(m, pid) for m, pid in zip(meshes, self._spawnProxyBatch(meshes))
-                           if pid is not None]
+        self._client.set_timeout(kMeshLoadTimeoutS)
+        try:
+            pids = self._spawnProxyBatch(meshes)
+        finally:
+            self._client.set_timeout(kClientTimeoutS)
+        self._meshProbe = [(m, pid) for m, pid in zip(meshes, pids) if pid is not None]
 
     def _readProxyMeshes(self):
         """Keep each probed mesh's box and its proxy in the pool; swap out a mesh with no geometry."""
