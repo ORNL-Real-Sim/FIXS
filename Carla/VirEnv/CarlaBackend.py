@@ -24,6 +24,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
 from CommonLib.VirEnv.IVirEnvBackend import IVirEnvBackend, kNoHandle   # noqa: E402
 
 from .BridgeHelper import BridgeHelper                                  # noqa: E402
+from .FarTraffic import (PROXY_BLUEPRINT, NearFar, kProxyMassKg,         # noqa: E402
+                         kProxyRole, proxyMeshFor)
 
 __all__ = ['CarlaBackend', 'kZMismatchTolM', 'kZAuditStride']
 
@@ -66,10 +68,35 @@ _kDefaultExtent = carla.Vector3D(2.3, 1.0, 0.75)
 # collision test, which 0.1 did not for the larger blueprints. Measured: 0.1 ->
 # 9 of 197 refused, 0.2 and above -> 0. See FIXS#373 / PR #374.
 _kSpawnOffsetZ = 0.5
+#: Where far-traffic proxies wait unused, and where vehicles for a proxy handover are created.
+_kProxyParkZ = _kParkZ - 50.0
+_kHandoverParkZ = _kParkZ - 100.0
+#: Virtual handles start here when proxies are on, clear of any CARLA actor id.
+_kFirstVirtualHandle = 1 << 30
+
+
+class _FarVeh:
+    """One mirrored vehicle while proxies are on: what it is, and what currently shows it."""
+
+    __slots__ = ('vehId', 'bpId', 'mesh', 'pinned', 'near', 'proxyId', 'pose', 'moved',
+                 'shown')
+
+    def __init__(self, vehId, bpId, mesh, pinned):
+        self.vehId = vehId
+        self.bpId = bpId
+        self.mesh = mesh            # '' = never proxied
+        self.pinned = pinned        # always a vehicle actor (ego, views, interested ids)
+        self.near = pinned or not mesh
+        self.proxyId = None         # the static.prop.mesh actor showing it, when far
+        self.pose = None            # last FIXS pose, for a proxy's own anchor
+        self.moved = False          # setVehiclePose since the last flush
+        self.shown = False          # has a representation been placed yet
 
 
 class CarlaBackend(IVirEnvBackend):
     """Implements :class:`IVirEnvBackend` against the CARLA Python client API."""
+
+    _meshProbe = None                    # class default: noteWorldTicked runs on bare test instances
 
     @property
     def carlaWorld(self):
@@ -149,6 +176,25 @@ class CarlaBackend(IVirEnvBackend):
         self._zWarned = 0                # rate limit for the z-mismatch guard
         self._zAuditPhase = -1           # rotating slice for the z audit
 
+        #: CarlaSetup.FarTrafficProxyRadius; None is off, and off is today's behaviour.
+        self._nearFar = None
+        self._pinnedIds = set()
+        self._spectator = None
+        self._spectatorFocus = None      # where the spectator is queued to this tick
+        self._far = {}                   # virtual VehHandle -> _FarVeh
+        self._nextHandle = _kFirstVirtualHandle
+        self._proxyFree = {}             # mesh -> [parked proxy actor id]
+        self._proxyHome = {}             # proxy actor id -> its park slot
+        self._proxySlots = 0
+        self._handoverSlot = 0
+        self._meshInfo = {}              # mesh -> (extent.x, bbox offset x, y, z-bottom)
+        self._bpExtentX = {}             # blueprint id -> extent.x seen on any actor of it
+        self._proxyBps = {}              # mesh -> configured static.prop.mesh blueprint
+        self._meshProbe = None           # [(mesh, proxy id)] awaiting their first snapshot
+        self._meshSub = {}               # mesh with no geometry -> the one used instead
+        self._farStats = dict(promoted=0, demoted=0, proxiesSpawned=0, handoverFailed=0,
+                              peakActors=0, peakProxies=0, proxyFailed=0)
+
     # --- logging -----------------------------------------------------------
     def log(self, msg):
         print(msg)
@@ -189,7 +235,13 @@ class CarlaBackend(IVirEnvBackend):
             ex = actor.bounding_box.extent.x
             if ex > 0.1:
                 self._extentX[h] = ex
+                rec = self._far.get(h)
+                if rec is not None:
+                    self._bpExtentX[rec.bpId] = ex
                 return ex
+        rec = self._far.get(h)
+        if rec is not None:
+            return self._bpExtentX.get(rec.bpId, _kDefaultExtent.x)
         return _kDefaultExtent.x
 
     # --- traffic pool lifecycle -------------------------------------------
@@ -222,6 +274,8 @@ class CarlaBackend(IVirEnvBackend):
             self._map = self._world.get_map()
         if self._sparePoolSize and not self._spares:
             self._preSpawnSpares(self._sparePoolSize)
+        if self._nearFar is not None and self._meshProbe is None:
+            self._probeProxyMeshes()
 
     # --- the spare pool ----------------------------------------------------
     def _parkTransform(self, i, cols=25, pitch=8.0):
@@ -368,6 +422,9 @@ class CarlaBackend(IVirEnvBackend):
         if mirroredEgo and mirroredEgo[2] and bp.has_attribute('color'):
             bp.set_attribute('color', mirroredEgo[2])
 
+        if self._nearFar is not None:
+            return self._spawnFar(bp, bpId, vClass, vehId, carlaTf, bool(mirroredEgo))
+
         # A parked spare of the SAME blueprint is this vehicle, already made. The
         # pose it is parked at is as transient as a spawn transform: setVehiclePose
         # corrects both in this same step, before world.tick.
@@ -389,6 +446,9 @@ class CarlaBackend(IVirEnvBackend):
         return h
 
     def despawnVehicle(self, h):
+        rec = self._far.pop(h, None)
+        if rec is not None and rec.proxyId is not None:
+            self._parkProxy(rec)
         actor = self._actors.pop(h, None)
         if actor is not None:
             actor.destroy()
@@ -411,6 +471,12 @@ class CarlaBackend(IVirEnvBackend):
         carlaTf = carla.Transform(carla.Location(x, y, z),
                                   carla.Rotation(pitch, yaw, roll))
         self._lastApplied[h] = carlaTf
+        rec = self._far.get(h)
+        if rec is not None:
+            # Actor or proxy is decided in flushBatch, which also queues the move.
+            rec.pose = p
+            rec.moved = True
+            return
         # Batched, applied in flushBatch() before the world tick -- as the C++ does.
         self._batch.append(carla.command.ApplyTransform(h, carlaTf))
 
@@ -495,6 +561,8 @@ class CarlaBackend(IVirEnvBackend):
         in which a just-spawned ego has no pose -- see readEgoState.
         """
         self._egoAwaitingSnapshot = False
+        if self._meshProbe:
+            self._readProxyMeshes()
 
     def applyEgoControl(self, egoId, desiredSpeed):
         """L2 actuation seam: route an EXTERNAL desired-speed advisory to the driver.
@@ -547,6 +615,8 @@ class CarlaBackend(IVirEnvBackend):
         back to FIXS, so a stale actor sends a pose one step old, and anything
         differencing successive poses for velocity sees 0 then 2x.
         """
+        if self._nearFar is not None:
+            self._resolveFarTraffic()
         if self._client is not None and self._batch:
             self._client.apply_batch_sync(self._batch, False)
         self._batch = []
@@ -557,7 +627,253 @@ class CarlaBackend(IVirEnvBackend):
         Used for the spectator, so the camera lands in the same atomic apply as the
         vehicles it follows rather than in a separate RPC that can miss the tick.
         """
+        if self._spectator is not None and actorId == self._spectator.id:
+            self._spectatorFocus = (tf.location.x, tf.location.y)
         self._batch.append(carla.command.ApplyTransform(actorId, tf))
+
+    # ------------------------------------------------------------------------
+    #  Far-traffic proxies (CarlaSetup.FarTrafficProxyRadius)
+    # ------------------------------------------------------------------------
+    def enableFarTrafficProxies(self, radius, pinnedIds=(), spectator=None):
+        """Show vehicles farther than `radius` m from every focus point as static meshes.
+
+        Focus points are the physics ego, every vehicle in `pinnedIds` (always a real
+        actor: the ego, view targets, interested ids) and the spectator. Call before
+        the first exchange; radius <= 0 leaves the backend as it is.
+        """
+        if not radius or radius <= 0:
+            return
+        self._nearFar = NearFar(radius)
+        self._pinnedIds = set(i for i in pinnedIds if i)
+        self._spectator = spectator
+        print('Far-traffic proxies: vehicles beyond %g m of the ego, %s and the CARLA '
+              'window are drawn as static meshes.'
+              % (radius, ', '.join(sorted(self._pinnedIds)) or 'no pinned ids'))
+
+    def _spawnFar(self, bp, bpId, vClass, vehId, carlaTf, mirroredEgo):
+        """spawnVehicle with proxies on: pinned vehicles spawn now, the rest at the flush."""
+        pinned = mirroredEgo or vehId in self._pinnedIds
+        mesh = '' if pinned else proxyMeshFor(bpId, vClass)
+        rec = _FarVeh(vehId, bpId, self._meshSub.get(mesh, mesh), pinned)
+        h = self._nextHandle
+        if rec.near:
+            actor = None if mirroredEgo else self._takeSpare(bpId)
+            if actor is None:
+                actor = self._world.try_spawn_actor(bp, carlaTf)
+                if actor is None:
+                    if self._verbose:
+                        print('[Warning] Failed to spawn actor (vClass=%s)' % vClass)
+                    return kNoHandle
+                actor.set_simulate_physics(False)
+            self._actors[h] = actor
+            rec.shown = True
+        self._nextHandle += 1
+        self._far[h] = rec
+        return h
+
+    def _slotTransform(self, k, z):
+        """A unique spot on an underground lattice: nothing spawned there collides."""
+        tf = self._parkTransform(k % 10000, cols=100)
+        tf.location.z = z
+        return tf
+
+    def _proxyBlueprint(self, mesh):
+        bp = self._proxyBps.get(mesh)
+        if bp is None:
+            bp = self._bpLib.find(PROXY_BLUEPRINT)
+            bp.set_attribute('mesh_path', mesh)
+            # Without a mass CARLA leaves the mesh Static, and ApplyTransform does not move it.
+            bp.set_attribute('mass', kProxyMassKg)
+            if bp.has_attribute('role_name'):
+                bp.set_attribute('role_name', kProxyRole)
+            self._proxyBps[mesh] = bp
+        return bp
+
+    def _parkProxy(self, rec):
+        pid, rec.proxyId = rec.proxyId, None
+        self._batch.append(carla.command.ApplyTransform(
+            pid, self._slotTransform(self._proxyHome[pid], _kProxyParkZ)))
+        self._proxyFree.setdefault(rec.mesh, []).append(pid)
+
+    def _spawnProxyBatch(self, meshes):
+        """[mesh] -> [proxy actor id or None], one RPC; each proxy parked at its own home slot."""
+        cmds, slots = [], []
+        for mesh in meshes:
+            k = self._proxySlots
+            self._proxySlots += 1
+            slots.append(k)
+            cmds.append(carla.command.SpawnActor(
+                self._proxyBlueprint(mesh), self._slotTransform(k, _kProxyParkZ)).then(
+                carla.command.SetSimulatePhysics(carla.command.FutureActor, False)))
+        out = []
+        for k, res in zip(slots, self._client.apply_batch_sync(cmds, False)):
+            if res.error:
+                self._farStats['proxyFailed'] += 1
+                out.append(None)
+                continue
+            self._proxyHome[res.actor_id] = k
+            self._farStats['proxiesSpawned'] += 1
+            out.append(res.actor_id)
+        return out
+
+    def _spawnProxies(self, wanted):
+        """[_FarVeh] -> None -- one batched spawn for every proxy the pool could not supply."""
+        for rec, pid in zip(wanted, self._spawnProxyBatch([rec.mesh for rec in wanted])):
+            rec.proxyId = pid
+
+    def _probeProxyMeshes(self):
+        """Spawn one proxy of every body, to read each mesh's box after the next tick."""
+        meshes = sorted(set(proxyMeshFor(bpId, vClass)
+                            for vClass, pool in BridgeHelper._BY_VCLASS.items()
+                            for bpId in pool) - {''})
+        self._meshProbe = [(m, pid) for m, pid in zip(meshes, self._spawnProxyBatch(meshes))
+                           if pid is not None]
+
+    def _readProxyMeshes(self):
+        """Keep each probed mesh's box and its proxy in the pool; swap out a mesh with no geometry."""
+        bad = []
+        byId = {a.id: a for a in self._world.get_actors([pid for _, pid in self._meshProbe])}
+        for mesh, pid in self._meshProbe:
+            bb = getattr(byId.get(pid), 'bounding_box', None)
+            ok = bb is not None and math.isfinite(bb.extent.x) and bb.extent.x > 0.1
+            if ok:
+                self._meshInfo[mesh] = (bb.extent.x, bb.location.x, bb.location.y,
+                                        bb.location.z - bb.extent.z)
+                self._proxyFree.setdefault(mesh, []).append(pid)
+            else:
+                bad.append(mesh)
+                self._batch.append(carla.command.DestroyActor(pid))
+        self._meshProbe = []
+        fallback = proxyMeshFor('', 'passenger')
+        for mesh in bad:
+            self._meshSub[mesh] = fallback if fallback in self._meshInfo else ''
+        if bad:
+            print('[Warning] far-traffic proxies: no geometry in %s; those vehicles use %s.'
+                  % (', '.join(m.rsplit('/', 1)[1] for m in bad), fallback.rsplit('/', 1)[1]
+                     if self._meshSub[bad[0]] else 'a vehicle actor'), file=sys.stderr)
+
+    def _proxyTransform(self, h, rec):
+        """Where the proxy goes: its OWN nose on the FIXS front, its box bottom on the road."""
+        info = self._meshInfo.get(rec.mesh)
+        if info is None:
+            return self._lastApplied[h]
+        extX, ox, oy, oz = info
+        p = rec.pose
+        x, y, z, pitch, yaw, roll = BridgeHelper.sumo_to_carla_numeric(
+            p.x, p.y, p.z, p.headingDeg, p.gradeRad * 180.0 / math.pi, 0.0, extX)
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        return carla.Transform(carla.Location(x - (ox * c - oy * s), y - (ox * s + oy * c), z - oz),
+                               carla.Rotation(pitch, yaw, roll))
+
+    def _focusPoints(self):
+        focus = []
+        if self._egoActor is not None and not self._egoAwaitingSnapshot:
+            loc = self._egoActor.get_location()
+            focus.append((loc.x, loc.y))
+        for h, rec in self._far.items():
+            if rec.pinned:
+                tf = self._lastApplied.get(h)
+                if tf is not None:
+                    focus.append((tf.location.x, tf.location.y))
+        if self._spectatorFocus is not None:
+            focus.append(self._spectatorFocus)
+        elif self._spectator is not None:
+            loc = self._spectator.get_location()
+            focus.append((loc.x, loc.y))
+        self._spectatorFocus = None
+        return focus
+
+    def _resolveFarTraffic(self):
+        """Decide actor or proxy for every vehicle, swap the ones that crossed, queue the moves.
+
+        A swap is the new representation moved onto the pose and the old one removed
+        in this same batch, so the tick renders exactly one of them.
+        """
+        focus = self._focusPoints()
+        nearFar = self._nearFar
+        needProxy, changed = [], []
+        for h, rec in self._far.items():
+            tf = self._lastApplied.get(h)
+            if tf is None:
+                continue
+            if not rec.mesh:
+                continue                    # pinned or never proxied: queued as an actor below
+            want = nearFar.near(tf.location.x, tf.location.y, focus, rec.near)
+            if rec.shown and want == rec.near:
+                continue
+            if want and self._promote(h, rec):
+                changed.append(h)
+                continue
+            if rec.near or not rec.shown or rec.proxyId is None:
+                self._demote(h, rec)
+                if rec.proxyId is None:
+                    needProxy.append(rec)
+                changed.append(h)
+        if needProxy:
+            self._spawnProxies(needProxy)
+        changed = set(changed)
+        for h, rec in self._far.items():
+            if not (rec.moved or h in changed):
+                continue
+            rec.moved = False
+            if rec.near:
+                actor = self._actors.get(h)
+                if actor is not None:
+                    self._batch.append(carla.command.ApplyTransform(actor.id, self._lastApplied[h]))
+            elif rec.proxyId is not None and rec.pose is not None:
+                self._batch.append(carla.command.ApplyTransform(
+                    rec.proxyId, self._proxyTransform(h, rec)))
+        nActors = sum(1 for r in self._far.values() if r.near)
+        st = self._farStats
+        st['peakActors'] = max(st['peakActors'], nActors)
+        st['peakProxies'] = max(st['peakProxies'], len(self._far) - nActors)
+
+    def _promote(self, h, rec):
+        """Proxy -> vehicle actor. False (stays a proxy, retried next tick) if CARLA refuses."""
+        actor = self._takeSpare(rec.bpId)
+        if actor is None:
+            self._handoverSlot += 1
+            actor = self._world.try_spawn_actor(
+                self._bpLib.find(rec.bpId),
+                self._slotTransform(self._handoverSlot, _kHandoverParkZ))
+            if actor is None:
+                self._farStats['handoverFailed'] += 1
+                return False
+            actor.set_simulate_physics(False)
+        self._actors[h] = actor
+        if rec.proxyId is not None:
+            self._parkProxy(rec)
+        if rec.shown:
+            self._farStats['promoted'] += 1
+        rec.near = True
+        rec.shown = True
+        return True
+
+    def _demote(self, h, rec):
+        """Vehicle actor -> proxy; the actor goes in this tick's batch."""
+        actor = self._actors.pop(h, None)
+        self._extentX.pop(h, None)
+        if actor is not None:
+            self._batch.append(carla.command.DestroyActor(actor.id))
+            self._farStats['demoted'] += 1
+        free = self._proxyFree.get(rec.mesh)
+        if free:
+            rec.proxyId = free.pop()
+        rec.near = False
+        rec.shown = True
+
+    def farTrafficReport(self):
+        """() -> string -- what the proxies did this run; '' when off."""
+        if self._nearFar is None:
+            return ''
+        st = self._farStats
+        return ('Far-traffic proxies (radius %g m): peak %d vehicle actors, %d proxies; '
+                '%d handed to an actor, %d to a proxy; %d proxies spawned%s%s'
+                % (self._nearFar.radius, st['peakActors'], st['peakProxies'], st['promoted'],
+                   st['demoted'], st['proxiesSpawned'],
+                   ', %d proxy spawns refused' % st['proxyFailed'] if st['proxyFailed'] else '',
+                   ', %d actor spawns refused (kept as proxies)' % st['handoverFailed']
+                   if st['handoverFailed'] else ''))
 
     def auditZAlignment(self):
         """SUMO <-> CARLA z-alignment audit (#193 placeholder).

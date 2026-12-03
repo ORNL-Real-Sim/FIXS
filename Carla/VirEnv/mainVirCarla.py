@@ -42,6 +42,7 @@ if __package__:
     from .BridgeHelper import BridgeHelper
     from .CarlaBackend import CarlaBackend
     from .CarlaViews import CarlaViews, ROLE_PREFIX
+    from .FarTraffic import PROXY_BLUEPRINT, kProxyRole
 else:
     # Run as a plain script (python Carla/VirEnv/mainVirCarla.py). Put the PARENT
     # of this package on sys.path and import through the package, rather than
@@ -51,6 +52,7 @@ else:
     from VirEnv.BridgeHelper import BridgeHelper
     from VirEnv.CarlaBackend import CarlaBackend
     from VirEnv.CarlaViews import CarlaViews, ROLE_PREFIX
+    from VirEnv.FarTraffic import PROXY_BLUEPRINT, kProxyRole
 
 #: Must match the EgoDriver client's DriveCommand steer scaling.
 kMaxSteerRad = 0.7
@@ -121,6 +123,8 @@ def clearStaleActors(world, verbose):
     stale = list(actors.filter('vehicle.*'))
     stale += [a for a in actors.filter('sensor.camera.rgb')
               if a.attributes.get('role_name', '').startswith(ROLE_PREFIX)]
+    stale += [a for a in actors.filter(PROXY_BLUEPRINT)
+              if a.attributes.get('role_name', '') == kProxyRole]
     for a in stale:
         a.destroy()
     if stale:
@@ -248,6 +252,13 @@ def main(argv=None):
 
     backend = CarlaBackend(world, client, cs['UseVehicleTypeAsBlueprint'], verbose,
                            sparePoolSize=cs['SpareVehiclePool'])
+    if cs['FarTrafficProxyRadius'] > 0:
+        viewTargets = [v['Target'] for v in config.View_setup['Views'] or []
+                       if v['Simulator'] == 'carla']
+        backend.enableFarTrafficProxies(
+            cs['FarTrafficProxyRadius'],
+            pinnedIds=set(interestedIds) | {egoId, centeredViewId} | set(viewTargets),
+            spectator=spectator)
     core = VirEnvCore()
     core.setBackend(backend)
     core.interpolateTraffic = (carlaStep < feed - 1e-9)   # sub-step -> interpolate
@@ -733,6 +744,9 @@ def main(argv=None):
         _spare = backend.spareReport()
         if _spare:
             print(_spare)
+        _far = backend.farTrafficReport()
+        if _far:
+            print(_far)
         if dataLog.isOpen():
             print('DataLogger closed: %s' % dataLog.path())
             dataLog.close()

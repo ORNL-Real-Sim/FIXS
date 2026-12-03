@@ -197,6 +197,10 @@ class ConfigHelper:
         # vehicle count; the bridge prints the peak it saw at shutdown. Python
         # bridge only -- VirCarlaEnv.exe ignores it. Why: FIXS#373 / PR #374.
         self.Carla_setup["SpareVehiclePool"] = self.parserInteger(carla_node, "SpareVehiclePool", 0)
+        # Metres. Traffic farther than this from the ego, every view target, every
+        # InterestedId and the CARLA window is drawn as a static car mesh instead of a
+        # vehicle actor. 0 is off. Python bridge only -- VirCarlaEnv.exe ignores it.
+        self.Carla_setup["FarTrafficProxyRadius"] = self.parserDouble(carla_node, "FarTrafficProxyRadius", 0.0)
 
         # Spectator BEV follow (rigid top-down snap). Default ON, 50 m up, north-up.
         self.Carla_setup["CenteredViewId"] = self.parserString(carla_node, "CenteredViewId", "ego")
