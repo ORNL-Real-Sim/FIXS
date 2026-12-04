@@ -164,6 +164,7 @@ int ConfigHelper::parseConfig(string configName) {
 		if (!SuppressDefaultMessages) printf("\nWill disable verbose log as default!\n");
 	}
 	SimulationSetup.EnableTimingReport = node["EnableTimingReport"] ? parserFlag(node, "EnableTimingReport") : false;
+	SimulationSetup.PublishSubscribedOnly = node["PublishSubscribedOnly"] ? parserFlag(node, "PublishSubscribedOnly") : false;
 	// SubEgoOnly (FIXS #158 Stage B+). Default true preserves legacy FIXS
 	// DriverModel behavior; set to false in the par-file to enable the
 	// per-tick send/recv path that the DSProxy + DriverModel relay needs.

@@ -37,6 +37,8 @@ struct SimulationSetup_t {
 
 	// Prints TrafficLayer's per-tick wall time, by phase and by client, every 10 s of sim time.
 	bool EnableTimingReport = false;
+	// Each client gets only the vehicles its own VehicleSubscription covers.
+	bool PublishSubscribedOnly = false;
 
 	// FIXS DriverModel "ego only" mode (issue #158 Stage B+).
 	//   true  (default, legacy):  DriverModel does per-vehicle send/recv
