@@ -74,13 +74,21 @@ class _World:
         return _Lib()
 
     def spawn_actor(self, bp, tf, attach_to=None, attachment_type=None):
-        assert attachment_type == carla.AttachmentType.Rigid
+        assert attachment_type == (None if attach_to is None else carla.AttachmentType.Rigid)
         cam = _Camera(attach_to, tf, bp.attrs)
+        cam.id = 100 + len(self.spawned)
         self.spawned.append(cam)
         return cam
 
     def tick(self):
         self.ticks += 1
+
+    def get_snapshot(self):
+        class _Snap:
+            frame = self.frame
+        return _Snap()
+
+    frame = 0
 
 
 class _Actor:
@@ -148,6 +156,55 @@ def test_no_camera_views_start_nothing(monkeypatch):
     assert not v.active() and started == []
     v.update(lambda _t: None, 0.0)
     v.close()
+
+
+def test_a_prewarmed_camera_is_spawned_once_and_moved_with_its_target(views):
+    """Spawned at start-up, never again: moved through the batch, frames held back while it has no target."""
+    world, v = views
+    start = carla.Transform(carla.Location(1.0, 2.0, 30.0))
+    assert v.prewarm(start) == 1
+    cam = world.spawned[0]
+    assert cam.parent is None and cam.tf is start
+    cam.callback(_Image(1, 64, 48, 0))                 # a warm-up frame
+    slot = v._views[0].slot
+    assert slot.seq == 0, "warm-up frames never reach the window"
+
+    placed = []
+    poses = {"ego": carla.Transform(carla.Location(10.0, 0.0, 0.0), carla.Rotation(yaw=90.0))}
+    present = {"ego": _Actor(7)}
+    world.frame = 5
+    v.update(present.get, 1.0, poseOf=poses.get, place=lambda i, tf: placed.append((i, tf)))
+    assert placed[-1][0] == cam.id
+    loc = placed[-1][1].location                       # 6.5 m behind a car facing +y, 2.8 m up
+    assert (loc.x, loc.y, loc.z) == pytest.approx((10.0, -6.5, 2.8), abs=1e-4)
+    cam.callback(_Image(5, 64, 48, 0))                 # rendered before the pose landed
+    assert slot.seq == 0
+    cam.callback(_Image(6, 64, 48, 0))
+    assert slot.seq == 1
+
+    present["ego"] = _Actor(9)                         # respawned as a new actor: same camera
+    v.update(present.get, 1.1, poseOf=poses.get, place=lambda i, tf: placed.append((i, tf)))
+    del present["ego"]                                 # gone: camera kept, frames held back
+    v.update(present.get, 1.2, poseOf=poses.get, place=lambda i, tf: placed.append((i, tf)))
+    cam.callback(_Image(8, 64, 48, 0))
+    assert slot.seq == 1 and len(placed) == 2 and not cam.destroyed
+    assert len(world.spawned) == 1 and world.ticks == 0
+
+    v.close()
+    assert cam.destroyed
+
+
+def test_the_mount_pose_is_where_a_rigid_attachment_puts_the_camera():
+    """Composed with the target's own matrix: same place and same viewing direction, on a slope."""
+    parent = carla.Transform(carla.Location(5.0, -3.0, 1.0), carla.Rotation(pitch=4.0, yaw=37.0))
+    tf = cv.mountPose(parent, dict(VIEW, Offset=[-9.0, 0.5, 4.5], Pitch=-14.0))
+    m = np.array(parent.get_matrix())
+    want = m @ np.array([-9.0, 0.5, 4.5, 1.0])
+    assert (tf.location.x, tf.location.y, tf.location.z) == pytest.approx(tuple(want[:3]), abs=1e-4)
+    local = carla.Transform(carla.Location(), carla.Rotation(pitch=-14.0)).get_forward_vector()
+    fwd = m[:3, :3] @ np.array([local.x, local.y, local.z])
+    got = tf.rotation.get_forward_vector()
+    assert (got.x, got.y, got.z) == pytest.approx(tuple(fwd), abs=1e-4)
 
 
 class _Image:
