@@ -61,10 +61,28 @@ def cameraMount(view):
 
 def northUpPose(actor, view):
     """A bev camera over ``actor`` at its Offset, image top to the north: SUMO +y, CARLA -y."""
+    return mountPose(actor.get_transform(), view, northUp=True)
+
+
+def mountPose(parentTf, view, northUp=False):
+    """World pose of ``view``'s camera on a target at ``parentTf``, as a rigid attachment puts it."""
     import carla
     x, y, z, pitch = cameraMount(view)
-    loc = actor.get_transform().transform(carla.Location(x, y, z))
-    return carla.Transform(loc, carla.Rotation(pitch=pitch, yaw=-90.0))
+    loc = parentTf.transform(carla.Location(x, y, z))
+    if northUp:
+        return carla.Transform(loc, carla.Rotation(pitch=pitch, yaw=-90.0))
+    r = parentTf.rotation
+    # Exact for a target with no roll: a pitch about the target's own y axis adds to its pitch.
+    return carla.Transform(loc, carla.Rotation(pitch=r.pitch + pitch, yaw=r.yaw, roll=r.roll))
+
+
+def predictedPose(actor, dt):
+    """Where a physics actor will be after the next ``dt`` tick, from its last snapshot and velocities."""
+    import carla
+    tf, vel, ang = actor.get_transform(), actor.get_velocity(), actor.get_angular_velocity()
+    r = tf.rotation
+    return carla.Transform(tf.location + carla.Location(vel.x * dt, vel.y * dt, vel.z * dt),
+                           carla.Rotation(pitch=r.pitch, yaw=r.yaw + ang.z * dt, roll=r.roll))
 
 
 def bgraOf(image):
@@ -391,6 +409,13 @@ class _View:
         self.seqAtAttach = 0
         self.frameSeen = False
         self.closed = False
+        self.free = False         # spawned unattached at start-up and moved each tick
+        self.live = False         # frames reach the window / video
+        self.liveAfter = 0        # world frame after which they do
+
+    def gate(self, image):
+        if self.live and image.frame > self.liveAfter:
+            self.slot.push(image)
 
 
 class CarlaViews:
@@ -401,6 +426,7 @@ class CarlaViews:
 
     def __init__(self, world, views, worldStep):
         self._world = world
+        self._step = worldStep
         self._bp = None
         self._views = [_View(v) for v in cameraViews(views)]
         self._display = None
@@ -457,10 +483,34 @@ class CarlaViews:
     def active(self):
         return bool(self._views)
 
-    def update(self, resolve, simTime):
-        """Attach each camera to the actor ``resolve(target)`` returns; call once per tick, pre-tick."""
+    def prewarm(self, tf):
+        """Spawn every camera unattached at ``tf``, frames held back, so the caller can tick off
+        their first-render cost before the run. -> how many were spawned."""
+        if self._bp is None:
+            self._bp = self._world.get_blueprint_library().find('sensor.camera.rgb')
+        n = 0
+        for v in self._views:
+            try:
+                cam = self._world.spawn_actor(self._blueprint(v.view), tf)
+            except RuntimeError as e:
+                print("ViewSetup '%s': camera spawn failed (%s)" % (v.slot.name, e), file=sys.stderr)
+                continue
+            cam.listen(v.gate)
+            v.camera, v.free = cam, True
+            n += 1
+        return n
+
+    def update(self, resolve, simTime, poseOf=None, place=None):
+        """Attach each camera to the actor ``resolve(target)`` returns; call once per tick, pre-tick.
+
+        A prewarmed camera is moved instead: to its mount on ``poseOf(target)`` (the pose this tick
+        renders, or None to use the actor's last snapshot), through ``place(actorId, tf)``.
+        """
         for v in self._views:
             if v.closed:
+                continue
+            if v.free:
+                self._follow(v, resolve, simTime, poseOf, place)
                 continue
             if v.slot.closed and v.slot.display:
                 v.slot.display = False
@@ -487,11 +537,42 @@ class CarlaViews:
             self._drop(v)
             self._attach(v, actor, simTime)
 
-    def _attach(self, v, actor, simTime):
-        import carla
-        if self._bp is None:
-            self._bp = self._world.get_blueprint_library().find('sensor.camera.rgb')
-        d = v.view
+    def _follow(self, v, resolve, simTime, poseOf, place):
+        if v.slot.closed and v.slot.display:
+            v.slot.display = False
+            if v.slot.recorder is None:
+                self._drop(v)
+                v.closed = True
+                print("ViewSetup '%s': window closed; camera removed" % v.slot.name)
+                return
+            print("ViewSetup '%s': window closed; still recording" % v.slot.name)
+        if v.live and not v.frameSeen and v.slot.seq > v.seqAtAttach:
+            v.frameSeen = True
+            print("ViewSetup '%s': first frame at t=%.2f" % (v.slot.name, simTime))
+        actor = resolve(v.slot.target)
+        if actor is None:
+            if v.live:
+                v.live = False
+                print("ViewSetup '%s': '%s' left at t=%.2f; waiting for it to return"
+                      % (v.slot.name, v.slot.target, simTime))
+            return
+        tf = poseOf(v.slot.target) if poseOf is not None else None
+        tf = mountPose(tf if tf is not None else predictedPose(actor, self._step), v.view,
+                       northUp=v.view['Type'] == 'bev' and not v.view['AlignYaw'])
+        if place is not None:
+            place(v.camera.id, tf)
+        else:
+            v.camera.set_transform(tf)
+        if not v.live:
+            # Frames rendered before this pose lands are the old place; the next tick's is the first.
+            v.liveAfter = self._world.get_snapshot().frame
+            v.live = True
+            v.seqAtAttach = v.slot.seq
+            v.frameSeen = False
+            print("ViewSetup '%s': prewarmed camera follows '%s' (actor %d) from t=%.2f"
+                  % (v.slot.name, v.slot.target, actor.id, simTime))
+
+    def _blueprint(self, d):
         bp = self._bp
         bp.set_attribute('image_size_x', str(d['Size'][0]))
         bp.set_attribute('image_size_y', str(d['Size'][1]))
@@ -499,6 +580,14 @@ class CarlaViews:
         bp.set_attribute('sensor_tick', str(d['SensorTick']))
         if bp.has_attribute('role_name'):
             bp.set_attribute('role_name', ROLE_PREFIX + d['Name'])
+        return bp
+
+    def _attach(self, v, actor, simTime):
+        import carla
+        if self._bp is None:
+            self._bp = self._world.get_blueprint_library().find('sensor.camera.rgb')
+        d = v.view
+        bp = self._blueprint(d)
         x, y, z, pitch = cameraMount(d)
         northUp = d['Type'] == 'bev' and not d['AlignYaw']
         try:

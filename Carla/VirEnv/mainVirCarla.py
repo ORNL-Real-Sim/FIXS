@@ -18,9 +18,11 @@ with the other.
 """
 
 import argparse
+import contextlib
 import math
 import os
 import sys
+import threading
 import time
 
 import carla
@@ -54,6 +56,77 @@ else:
 
 #: Must match the EgoDriver client's DriveCommand steer scaling.
 kMaxSteerRad = 0.7
+#: World ticks at start-up that render the prewarmed view cameras' first frames.
+kViewWarmTicks = 10
+#: A wait for an exchange longer than this lets CARLA render freely until it ends.
+kRenderWhileWaitingS = 0.5
+#: Steps after the ego enters that the end-of-run entry report covers.
+kEntryReportSteps = 10
+
+
+class EntryWatch:
+    """The slowest of the first steps after the ego enters, split by loop phase."""
+
+    def __init__(self, nSteps):
+        self._n, self._left, self.enteredAt, self.worst = nSteps, None, None, None
+        self._t0, self._ph0 = 0.0, {}
+
+    def stepStart(self, phase):
+        self._t0, self._ph0 = time.perf_counter(), dict(phase)
+
+    def stepEnd(self, phase, simTime, egoPresent):
+        if self._left:
+            d = {k: 1000.0 * (v - self._ph0.get(k, 0.0)) for k, v in phase.items()}
+            ms = 1000.0 * (time.perf_counter() - self._t0) - d.get('pacing sleep', 0.0)
+            if self.worst is None or ms > self.worst[0]:
+                self.worst = (ms, simTime, d)
+            self._left -= 1
+        elif self._left is None and egoPresent:
+            # Counting starts on the next step: the one the ego enters in holds the warm-up's wait.
+            self._left, self.enteredAt = self._n, simTime
+
+    def report(self):
+        if self.worst is None:
+            return None
+        ms, t, d = self.worst
+        parts = sorted(((v, k) for k, v in d.items() if k != 'pacing sleep' and v >= 0.5), reverse=True)
+        return ('Entry: the ego entered at t=%.2f; slowest of the next %d steps %.0f ms at t=%.2f (%s)'
+                % (self.enteredAt, self._n, ms, t, ', '.join('%s %.0f' % (k, v) for v, k in parts)))
+
+
+@contextlib.contextmanager
+def renderWhileWaiting(world, after):
+    """Switch CARLA to asynchronous rendering once a wait passes ``after`` s; restore sync before returning.
+
+    A synchronous CARLA renders nothing while it waits, so the GPU drops to its idle clock and the
+    first heavy frames afterwards run at a fraction of its speed.
+    """
+    lock = threading.Lock()
+    state = {'sync': None, 'done': False, 't0': 0.0}
+
+    def _free():
+        with lock:
+            if state['done']:
+                return
+            state['sync'] = world.get_settings()
+            free = world.get_settings()
+            free.synchronous_mode = False
+            world.apply_settings(free)
+            state['t0'] = time.monotonic()
+
+    timer = threading.Timer(after, _free)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        with lock:
+            state['done'] = True
+            if state['sync'] is not None:
+                world.apply_settings(state['sync'])
+                print('CARLA rendered freely for %.1f s while waiting for the exchange.'
+                      % (time.monotonic() - state['t0']))
 
 
 def resolveCadence(cs):
@@ -315,6 +388,15 @@ def main(argv=None):
                   "No physics ego is spawned.")
     lastAdvisory = cs['EgoTargetSpeed']
     views = CarlaViews(world, config.View_setup['Views'], carlaStep)
+    if views.active() and cs['ViewPrewarm']:
+        # A new camera stalls the ticks right after it spawns; pay that here, before the run.
+        _t0 = time.perf_counter()
+        nCams = views.prewarm(spectator.get_transform())
+        for _ in range(kViewWarmTicks if nCams else 0):
+            world.tick()
+        if nCams:
+            print('ViewSetup: %d camera(s) prewarmed in %d ticks, %.0f ms'
+                  % (nCams, kViewWarmTicks, 1000.0 * (time.perf_counter() - _t0)))
     plots = PlotWindows(config.Plot_setup['Plots'] or [])
     for v in config.View_setup['Views']:
         if v['Simulator'] == 'carla' and v['Type'] == 'spectator' and not v['Implied']:
@@ -326,6 +408,13 @@ def main(argv=None):
             return backend.egoActor()
         h = core.mappedVehicles().get(target)
         return None if h is None else backend.actorOf(h)
+
+    def _viewPose(target):
+        """The pose this tick renders ``target`` at; None for a physics ego (no pre-tick pose)."""
+        if virEnvOwnsEgo and target == egoId:
+            return None
+        h = core.mappedVehicles().get(target)
+        return None if h is None else backend.lastAppliedPose(h)
 
     def _plotSample(target):
         """PlotSetup values for ``target``: its record (with the controller's command for the ego),
@@ -393,6 +482,14 @@ def main(argv=None):
             print("No EgoSpawnPose -- waiting for '%s' to enter the traffic "
                   "simulator, then taking it over." % egoId)
 
+        def _recvWait():
+            # Free rendering only before the ego enters: after it, a physics ego would coast and views would record extra frames.
+            if egoIsUp or egoId in core.mappedVehicles():
+                return contextlib.nullcontext()
+            return renderWhileWaiting(world, kRenderWhileWaitingS)
+        if cs['RenderWhileWaiting']:
+            core.recvWait = _recvWait
+
         dataLog = _openDataLog(config)
         logWanted = _logWantedPredicate(config)
         poseLog = _openPoseLog()
@@ -402,25 +499,27 @@ def main(argv=None):
         #: 0 the pool is untouched, 1 the burst has drawn from it, 2 trimmed.
         spareState = 0
         wallStart = time.monotonic()
-        loopStart = time.monotonic()   # rate summary at the end
+        loopStart = time.perf_counter()   # rate summary at the end
         feedCount = 0
         # Per-phase tic-toc: separates "this bridge is slower" from "this bridge
         # waits longer for everyone else", which look identical in a tick total.
         tickMs = []
-        tickT0 = time.monotonic()
+        tickT0 = time.perf_counter()
         phase = {k: 0.0 for k in
                  ("fixs recv", "orchestrate", "flush batch", "world.tick",
                   "z audit", "readback+send", "pacing sleep")}
         if views.active():
             phase["views"] = 0.0
+        entry = EntryWatch(kEntryReportSteps)
 
         while simTime < simEndTime:
+            entry.stepStart(phase)
             # ---- core: recv (only on the feed boundary) -> spawn / pose (batch)
             #      / despawn; the refresh interpolates EVERY sub-step ------------
-            _t0 = time.monotonic()
+            _t0 = time.perf_counter()
             rc, err = core.runStep(simTime)
             phase["fixs recv"] += core.lastRecvSeconds
-            phase["orchestrate"] += (time.monotonic() - _t0) - core.lastRecvSeconds
+            phase["orchestrate"] += (time.perf_counter() - _t0) - core.lastRecvSeconds
             if rc < 0:
                 print('co-sim recv/step ended: %s' % (err or '?'), file=sys.stderr)
                 break
@@ -477,9 +576,9 @@ def main(argv=None):
             haveTick = haveTick or onFeed
 
             if replyCarriesNothing and onFeed and core.ENABLE_REALSIM:
-                _t0 = time.monotonic()
+                _t0 = time.perf_counter()
                 rc, err = core.sendData(simTime)
-                phase["readback+send"] += time.monotonic() - _t0
+                phase["readback+send"] += time.perf_counter() - _t0
                 if rc < 0:
                     print("send to traffic layer failed: %s" % (err or "?"),
                           file=sys.stderr)
@@ -550,21 +649,21 @@ def main(argv=None):
                             _spectatorTransform(tf, spectatorHeight, spectatorAlignYaw))
 
             if views.active():
-                _t0 = time.monotonic()
-                views.update(_viewActor, simTime)
-                phase["views"] += time.monotonic() - _t0
+                _t0 = time.perf_counter()
+                views.update(_viewActor, simTime, poseOf=_viewPose, place=backend.queueTransform)
+                phase["views"] += time.perf_counter() - _t0
 
-            _t0 = time.monotonic()
+            _t0 = time.perf_counter()
             backend.flushBatch()   # one acknowledged apply: vehicles + camera
-            phase["flush batch"] += time.monotonic() - _t0
-            _t0 = time.monotonic()
+            phase["flush batch"] += time.perf_counter() - _t0
+            _t0 = time.perf_counter()
             frameId = world.tick()     # advance Carla one sub-step
             backend.noteWorldTicked()  # every actor now has a snapshot
-            phase["world.tick"] += time.monotonic() - _t0
+            phase["world.tick"] += time.perf_counter() - _t0
             if views.wantsHud():
-                _t0 = time.monotonic()
+                _t0 = time.perf_counter()
                 views.sampleHud(frameId, _hudSample)
-                phase["views"] += time.monotonic() - _t0
+                phase["views"] += time.perf_counter() - _t0
             if plots.active():
                 from CommonLib.fixs import plot as _appPlot
                 appValues, appMarks = _appPlot.take()
@@ -578,11 +677,11 @@ def main(argv=None):
             # inside setVehiclePose because it asks whether the two MAPS agree,
             # which no interpolated sub-step can change.
             if onFeed:
-                _t0 = time.monotonic()
+                _t0 = time.perf_counter()
                 backend.auditZAlignment()
-                phase["z audit"] += time.monotonic() - _t0
+                phase["z audit"] += time.perf_counter() - _t0
 
-            _t0 = time.monotonic()
+            _t0 = time.perf_counter()
             # ---- POST-tick L0+: the Carla-driven ego -> FIXS -----------------
             if virEnvOwnsEgo:
                 es = EgoState()
@@ -683,8 +782,8 @@ def main(argv=None):
 
             if onFeed:
                 feedCount += 1
-            phase["readback+send"] += time.monotonic() - _t0
-            _now = time.monotonic()
+            phase["readback+send"] += time.perf_counter() - _t0
+            _now = time.perf_counter()
             if feedCount > 2:      # past the connect / warm-up wait
                 tickMs.append(1000.0 * (_now - tickT0))
             tickT0 = _now
@@ -693,7 +792,7 @@ def main(argv=None):
 
             # Realtime pacing (viz): sleep so each sub-tick lands at its wall-clock
             # sim time, spreading them evenly instead of bursting. Off by default.
-            _t0 = time.monotonic()
+            _t0 = time.perf_counter()
             if realtimePacing:
                 target = wallStart + simTime
                 now = time.monotonic()
@@ -701,13 +800,14 @@ def main(argv=None):
                     time.sleep(target - now)
                 elif now - target > 0.25:
                     wallStart = now - simTime
-            phase["pacing sleep"] += time.monotonic() - _t0
+            phase["pacing sleep"] += time.perf_counter() - _t0
+            entry.stepEnd(phase, simTime, egoIsUp or egoId in core.mappedVehicles())
 
         # How fast the bridge actually ran. Printed always, because "is the
         # Python bridge slower than the C++ one" is otherwise answered by timing a
         # whole stack -- SUMO, TrafficLayer, the controller and a warm-up -- and
         # attributing the difference to the bridge. This is the loop itself.
-        loopElapsed = time.monotonic() - loopStart
+        loopElapsed = time.perf_counter() - loopStart
         if loopElapsed > 0 and stepCount:
             print("Bridge loop: %d exchanges, %d ticks in %.1f s "
                   "(%.1f exchanges/s, %.2f ms/tick)"
@@ -730,6 +830,8 @@ def main(argv=None):
                       "p99 %.1f  max %.1f  sd %.1f ms  (%.1f exchanges/s)"
                       % (_mean, _s[_n // 2], _s[int(_n * 0.95)], _s[int(_n * 0.99)],
                          _s[-1], _sd, 1000.0 / _mean))
+        if entry.report():
+            print(entry.report())
         _spare = backend.spareReport()
         if _spare:
             print(_spare)

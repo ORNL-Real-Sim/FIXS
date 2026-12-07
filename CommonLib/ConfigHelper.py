@@ -197,6 +197,10 @@ class ConfigHelper:
         # vehicle count; the bridge prints the peak it saw at shutdown. Python
         # bridge only -- VirCarlaEnv.exe ignores it. Why: FIXS#373 / PR #374.
         self.Carla_setup["SpareVehiclePool"] = self.parserInteger(carla_node, "SpareVehiclePool", 0)
+        # View cameras made and rendered at start-up, not when their target first appears. Python bridge only.
+        self.Carla_setup["ViewPrewarm"] = self.parserFlag(carla_node, "ViewPrewarm", True)
+        # CARLA renders freely while the bridge waits out a warm-up, so the GPU keeps its clock. Python bridge only.
+        self.Carla_setup["RenderWhileWaiting"] = self.parserFlag(carla_node, "RenderWhileWaiting", True)
 
         # Spectator BEV follow (rigid top-down snap). Default ON, 50 m up, north-up.
         self.Carla_setup["CenteredViewId"] = self.parserString(carla_node, "CenteredViewId", "ego")
