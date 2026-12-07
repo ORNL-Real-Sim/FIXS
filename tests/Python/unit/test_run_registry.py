@@ -330,6 +330,36 @@ def test_a_leashed_reexec_dies_with_either_process(victim):
             o.kill()
 
 
+@pytest.mark.skipif(not WINDOWS, reason="Job Objects are Windows")
+def test_only_a_child_that_asks_to_leave_the_job_outlives_the_run():
+    """A detached grandchild still dies with the run; one started with CREATE_BREAKAWAY_FROM_JOB does not."""
+    spawn = ("import subprocess, sys, time\n"
+             "kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+             "a = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+             "creationflags=0x00000008 | 0x00000200 | 0x01000000, **kw)\n"
+             "b = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+             "creationflags=0x00000008 | 0x00000200, **kw)\n"
+             "print(a.pid, b.pid, flush=True)\ntime.sleep(120)")
+    outer = (f"import sys\nsys.path.insert(0, {CARLA!r})\nimport run_registry as r\n"
+             f"sys.exit(r.LEASH.call([sys.executable, '-c', {spawn!r}]))")
+    o = subprocess.Popen([PY, "-c", outer], stdout=subprocess.PIPE, text=True)
+    away = stayed = None
+    try:
+        away, stayed = (int(x) for x in o.stdout.readline().split())
+        away_start, stayed_start = rr.process_start(away), rr.process_start(stayed)
+        _kill_hard(o.pid)
+        o.wait(timeout=10)
+        assert _gone_within(stayed, stayed_start, 5.0)
+        time.sleep(1.0)
+        assert rr.same_process(away, away_start)
+    finally:
+        if o.poll() is None:
+            o.kill()
+        for pid in (away, stayed):
+            if pid:
+                _kill_hard(pid)
+
+
 @pytest.mark.skipif(platform.system() != "Linux", reason="PR_SET_PDEATHSIG is Linux")
 def test_parent_death_signal_stops_a_child_when_its_owner_dies(procs, registry):
     body = ("kid = r.LEASH.popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
