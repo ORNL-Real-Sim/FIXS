@@ -1329,7 +1329,13 @@ int main(int argc, char* argv[]) {
 								pIt->second.acceleration = (float)(((double)xIt.second.speed - (double)xIt.second.prevSpeed) / xilStep);
 						}
 					}
-					for (auto it : pubSrc) {
+					// SimulationSetup.PublishSubscribedOnly: this port gets only what its own subscription covers
+					const SubscriptionVehicleList_t* ownSub = nullptr;
+					if (Config_c.SimulationSetup.PublishSubscribedOnly && Traffic_c.SUMO_OR_VISSIM == "SUMO") {
+						auto sIt = Config_c.SocketPort2SubscriptionList_um.find(curPort);
+						if (sIt != Config_c.SocketPort2SubscriptionList_um.end()) ownSub = &sIt->second.VehicleList;
+					}
+					for (const auto& it : pubSrc) {
 						if (ENABLE_VEH_SIMULATOR) {
 							// if id is ego, and is the first socket (XIL), send it 
 							if (it.second.id.compare(Config_c.EgoSetup.Id) == 0 && selfServerPortUserInput[iC] != Config_c.CarMakerSetup.CarMakerPort && Config_c.CarMakerSetup.EnableEgoSimulink) {
@@ -1340,7 +1346,7 @@ int main(int argc, char* argv[]) {
 								MsgClient_c.VehDataSend_um[actualClientSock[iC]].push_back(it.second);
 							}
 						}
-						else {
+						else if (!ownSub || Traffic_c.deliversTo(*ownSub, it.second, pubSrc)) {
 							MsgClient_c.VehDataSend_um[actualClientSock[iC]].push_back(it.second);
 						}
 					}

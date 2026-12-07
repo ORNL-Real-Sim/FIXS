@@ -42,8 +42,9 @@ from CommonLib.VirEnv.VirEnvCore import VirEnvCore                       # noqa:
 
 if __package__:
     from .BridgeHelper import BridgeHelper
-    from .CarlaBackend import CarlaBackend
+    from .CarlaBackend import CarlaBackend, kClientTimeoutS
     from .CarlaViews import CarlaViews, ROLE_PREFIX
+    from .FarTraffic import PROXY_BLUEPRINT, kProxyRole
 else:
     # Run as a plain script (python Carla/VirEnv/mainVirCarla.py). Put the PARENT
     # of this package on sys.path and import through the package, rather than
@@ -51,8 +52,9 @@ else:
     # and a flat import gives it no parent package to resolve that against.
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from VirEnv.BridgeHelper import BridgeHelper
-    from VirEnv.CarlaBackend import CarlaBackend
+    from VirEnv.CarlaBackend import CarlaBackend, kClientTimeoutS
     from VirEnv.CarlaViews import CarlaViews, ROLE_PREFIX
+    from VirEnv.FarTraffic import PROXY_BLUEPRINT, kProxyRole
 
 #: Must match the EgoDriver client's DriveCommand steer scaling.
 kMaxSteerRad = 0.7
@@ -194,6 +196,8 @@ def clearStaleActors(world, verbose):
     stale = list(actors.filter('vehicle.*'))
     stale += [a for a in actors.filter('sensor.camera.rgb')
               if a.attributes.get('role_name', '').startswith(ROLE_PREFIX)]
+    stale += [a for a in actors.filter(PROXY_BLUEPRINT)
+              if a.attributes.get('role_name', '') == kProxyRole]
     for a in stale:
         a.destroy()
     if stale:
@@ -310,7 +314,7 @@ def main(argv=None):
                   if virEnvOwnsEgo else None)
 
     client = carla.Client(cs['CarlaServerIP'], cs['CarlaServerPort'])
-    client.set_timeout(10.0)
+    client.set_timeout(kClientTimeoutS)
     print('Carla client %s / server %s'
           % (client.get_client_version(), client.get_server_version()))
     world = client.get_world()
@@ -320,7 +324,15 @@ def main(argv=None):
     clearStaleActors(world, verbose)
 
     backend = CarlaBackend(world, client, cs['UseVehicleTypeAsBlueprint'], verbose,
-                           sparePoolSize=cs['SpareVehiclePool'])
+                           sparePoolSize=cs['SpareVehiclePool'],
+                           parkOutOfView=cs['ParkOutOfView'])
+    if cs['FarTrafficProxyRadius'] > 0:
+        viewTargets = [v['Target'] for v in config.View_setup['Views'] or []
+                       if v['Simulator'] == 'carla']
+        backend.enableFarTrafficProxies(
+            cs['FarTrafficProxyRadius'],
+            pinnedIds=set(interestedIds) | {egoId, centeredViewId} | set(viewTargets),
+            spectator=spectator, poolSize=cs['FarTrafficProxyPool'])
     core = VirEnvCore()
     core.setBackend(backend)
     core.interpolateTraffic = (carlaStep < feed - 1e-9)   # sub-step -> interpolate
@@ -835,6 +847,9 @@ def main(argv=None):
         _spare = backend.spareReport()
         if _spare:
             print(_spare)
+        _far = backend.farTrafficReport()
+        if _far:
+            print(_far)
         if dataLog.isOpen():
             print('DataLogger closed: %s' % dataLog.path())
             dataLog.close()
@@ -857,6 +872,11 @@ def main(argv=None):
         views.close()
         plots.close()
         core.shutdown()
+        if cs['DestroyActorsOnExit']:
+            try:
+                print('Destroyed %d vehicle/proxy actor(s) at exit.' % backend.destroyAll())
+            except Exception as exc:
+                print('Destroying actors at exit failed: %s' % exc)
         settings = world.get_settings()
         if settings.synchronous_mode:
             settings.synchronous_mode = False
