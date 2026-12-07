@@ -251,14 +251,15 @@ def main(argv=None):
     clearStaleActors(world, verbose)
 
     backend = CarlaBackend(world, client, cs['UseVehicleTypeAsBlueprint'], verbose,
-                           sparePoolSize=cs['SpareVehiclePool'])
+                           sparePoolSize=cs['SpareVehiclePool'],
+                           parkOutOfView=cs['ParkOutOfView'])
     if cs['FarTrafficProxyRadius'] > 0:
         viewTargets = [v['Target'] for v in config.View_setup['Views'] or []
                        if v['Simulator'] == 'carla']
         backend.enableFarTrafficProxies(
             cs['FarTrafficProxyRadius'],
             pinnedIds=set(interestedIds) | {egoId, centeredViewId} | set(viewTargets),
-            spectator=spectator)
+            spectator=spectator, poolSize=cs['FarTrafficProxyPool'])
     core = VirEnvCore()
     core.setBackend(backend)
     core.interpolateTraffic = (carlaStep < feed - 1e-9)   # sub-step -> interpolate
@@ -769,6 +770,11 @@ def main(argv=None):
         views.close()
         plots.close()
         core.shutdown()
+        if cs['DestroyActorsOnExit']:
+            try:
+                print('Destroyed %d vehicle/proxy actor(s) at exit.' % backend.destroyAll())
+            except Exception as exc:
+                print('Destroying actors at exit failed: %s' % exc)
         settings = world.get_settings()
         if settings.synchronous_mode:
             settings.synchronous_mode = False

@@ -140,12 +140,12 @@ def _pose(x):
     return Pose(x=x, y=0.0, z=0.0, headingDeg=90.0, gradeRad=0.0)
 
 
-def _setup(radius=100.0, pinned=('ego',), emptyMesh=''):
+def _setup(radius=100.0, pinned=('ego',), emptyMesh='', poolSize=0, park=False, spares=0):
     """The driver's order: enable, then the first step's pool init, flush, tick."""
     world = _World(emptyMesh)
     client = _Client(world)
-    be = CarlaBackend(world, client, False, False)
-    be.enableFarTrafficProxies(radius, pinnedIds=pinned)
+    be = CarlaBackend(world, client, False, False, sparePoolSize=spares, parkOutOfView=park)
+    be.enableFarTrafficProxies(radius, pinnedIds=pinned, poolSize=poolSize)
     be.initTrafficPool()
     be.flushBatch()
     be.noteWorldTicked()
@@ -250,14 +250,20 @@ def test_far_vehicle_is_a_proxy_not_an_actor(spawnCmd):
     assert sorted(_movedIds(batches[0])) == sorted([be.actorOf(ego).id, pid])
 
 
+def _farCrowd(be, n):
+    """The ego plus n far vehicles, all stepped once; returns (ego, handles, batches)."""
+    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
+    hs = [be.spawnVehicle('car', 'passenger', _pose(500.0 + 10 * k), 'v%d' % (k + 2)) for k in range(n)]
+    batches = _step(be, dict([(ego, _pose(0.0))] + [(h, _pose(500.0 + 10 * k)) for k, h in enumerate(hs)]))
+    return ego, hs, batches
+
+
 def test_proxies_beyond_the_pool_are_spawned_in_one_batch(spawnCmd):
     world, client, be = _setup()
-    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
-    ids = _sameMesh(_meshOf('v1'), 3)
-    hs = [be.spawnVehicle('car', 'passenger', _pose(500.0 + 10 * k), i) for k, i in enumerate(ids)]
-    batches = _step(be, dict([(ego, _pose(0.0))] + [(h, _pose(500.0 + 10 * k)) for k, h in enumerate(hs)]))
+    pooled = sum(len(v) for v in be._proxyFree.values())
+    ego, hs, batches = _farCrowd(be, pooled + 2)
     spawn, main = batches
-    assert _kinds(spawn) == ['spawn', 'spawn']       # one from the pool, two made
+    assert _kinds(spawn) == ['spawn', 'spawn']       # every body in use: only the two left over are made
     assert all(isinstance(c, carla.command.SetSimulatePhysics) for s in spawn for c in s.then_)
     assert set(_movedIds(main)) >= {be._far[h].proxyId for h in hs}
 
@@ -279,7 +285,7 @@ def test_crossing_in_swaps_in_one_batch(spawnCmd):
     assert be._far[v].proxyId is None
 
 
-def test_crossing_out_destroys_the_actor_in_the_same_batch(spawnCmd):
+def test_crossing_out_parks_the_actor_in_the_same_batch(spawnCmd):
     world, client, be = _setup()
     ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
     v = be.spawnVehicle('car', 'passenger', _pose(50.0), 'v1')
@@ -290,8 +296,9 @@ def test_crossing_out_destroys_the_actor_in_the_same_batch(spawnCmd):
     assert be.actorOf(v) is actor
     batches = _step(be, {ego: _pose(0.0), v: _pose(120.0)})
     assert len(batches) == 1                         # the pooled proxy takes over
-    destroyed = [c.actor_id for c in batches[0] if type(c).__name__ == 'DestroyActor']
-    assert destroyed == [actor.id]
+    assert [c for c in batches[0] if type(c).__name__ == 'DestroyActor'] == []
+    park = [c for c in batches[0] if c.actor_id == actor.id]
+    assert len(park) == 1 and park[0].transform.location.z < -100.0
     assert be._far[v].proxyId in _movedIds(batches[0])
     assert be.actorOf(v) is None
 
@@ -344,10 +351,8 @@ def test_proxy_lands_its_own_nose_on_the_fixs_front(spawnCmd):
 def test_every_proxy_is_purely_visual(spawnCmd):
     """Collisions off on each proxy, the pooled ones and those spawned later; never on a vehicle."""
     world, client, be = _setup()
-    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
-    ids = _sameMesh(_meshOf('v1'), 3)
-    hs = [be.spawnVehicle('car', 'passenger', _pose(500.0 + 10 * k), i) for k, i in enumerate(ids)]
-    _step(be, dict([(ego, _pose(0.0))] + [(h, _pose(500.0 + 10 * k)) for k, h in enumerate(hs)]))
+    pooled = sum(len(v) for v in be._proxyFree.values())
+    ego, hs, _ = _farCrowd(be, pooled + 2)
     proxies = set(be._proxyHome)
     assert len(proxies) > len(be._meshInfo)          # the startup set plus the two spawned now
     assert all(world.byId[i].collisions is False for i in proxies)
@@ -360,3 +365,107 @@ def test_mesh_probe_waits_out_a_cold_mesh_load_then_restores_the_timeout(spawnCm
                  if b and all(isinstance(c, _Spawn) and c.bp.id == PROXY_BLUEPRINT for c in b))
     assert client.batchTimeouts[probe] == kMeshLoadTimeoutS
     assert client.timeout == kClientTimeoutS
+
+
+def test_warm_up_pool_is_made_before_the_traffic(spawnCmd):
+    """FarTrafficProxyPool proxies exist after the first step, so the arrival spawns none."""
+    world, client, be = _setup(poolSize=120)
+    assert sum(len(v) for v in be._proxyFree.values()) == 120
+    assert be._proxyPoolReady
+    ego, hs, batches = _farCrowd(be, 100)
+    assert len(batches) == 1 and not any(isinstance(c, _Spawn) for c in batches[0])
+    assert be._farStats['liveSpawned'] == 0
+
+
+def test_a_body_that_ran_out_borrows_the_nearest_length(spawnCmd):
+    world, client, be = _setup()
+    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
+    first, second = _sameMesh(_meshOf('v1'), 2)
+    a = be.spawnVehicle('car', 'passenger', _pose(500.0), first)
+    b = be.spawnVehicle('car', 'passenger', _pose(520.0), second)
+    batches = _step(be, {ego: _pose(0.0), a: _pose(500.0), b: _pose(520.0)})
+    assert len(batches) == 1                         # borrowed, not spawned
+    assert {be._far[a].mesh, be._far[b].mesh} >= {_meshOf('v1')}
+    assert be._far[a].mesh != be._far[b].mesh
+    assert be._farStats['borrowed'] == 1
+
+
+def test_a_parked_actor_is_reused_by_the_next_arrival_of_its_model(spawnCmd):
+    world, client, be = _setup()
+    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
+    v = be.spawnVehicle('car', 'passenger', _pose(50.0), 'v1')
+    _step(be, {ego: _pose(0.0), v: _pose(50.0)})
+    actor = be.actorOf(v)
+    _step(be, {ego: _pose(0.0), v: _pose(150.0)})    # out: parked
+    spawned = len(world.vehicles)
+    _step(be, {ego: _pose(0.0), v: _pose(50.0)})     # back in: the parked one, not a new one
+    assert be.actorOf(v) is actor and len(world.vehicles) == spawned
+    assert be._farStats['actorsReused'] == 1
+
+
+def test_a_departing_actor_is_parked_not_destroyed(spawnCmd):
+    world, client, be = _setup()
+    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
+    v = be.spawnVehicle('car', 'passenger', _pose(50.0), 'v1')
+    _step(be, {ego: _pose(0.0), v: _pose(50.0)})
+    actor = be.actorOf(v)
+    destroyed = []
+    actor.destroy = lambda: destroyed.append(actor.id)
+    be.despawnVehicle(v)
+    assert destroyed == []
+    assert actor in be._spares[actor.type_id]
+
+
+def test_ego_and_camera_on_one_spot_are_one_focus(spawnCmd):
+    world, client, be = _setup()
+    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
+    _step(be, {ego: _pose(0.0)})
+    be._spectatorFocus = (be.lastAppliedPose(ego).location.x + 1.0, be.lastAppliedPose(ego).location.y)
+    assert len(be._focusPoints()) == 1
+    be._spectatorFocus = (be.lastAppliedPose(ego).location.x + 300.0, 0.0)
+    assert len(be._focusPoints()) == 2
+
+
+def test_with_proxies_the_spare_pool_is_never_trimmed(spawnCmd):
+    """Handovers reuse parked actors, and a one-batch trim stalls a tick: with proxies on, nothing is destroyed."""
+    world = _World()
+    client = _Client(world)
+    be = CarlaBackend(world, client, False, False, sparePoolSize=10)
+    be.enableFarTrafficProxies(100.0, pinnedIds=('ego',))
+    be.initTrafficPool()
+    client.batches.clear()
+    assert be.trimSpares() == 0 and be._sparesLeft == 10
+    assert not any(type(c).__name__ == 'DestroyActor' for b in client.batches for c in b)
+
+
+def test_out_of_view_parking_is_far_above_the_map(spawnCmd):
+    """ParkOutOfView: spares, proxies and handover vehicles wait 15 km up, where no view camera's frame reaches."""
+    world, client, be = _setup(park=True, spares=3)
+    assert be._parkTransform(0).location.z > 10000.0
+    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
+    v = be.spawnVehicle('car', 'passenger', _pose(150.0), 'v1')
+    _step(be, {ego: _pose(0.0), v: _pose(150.0)})
+    proxy = be._far[v].proxyId
+    batch = _step(be, {ego: _pose(0.0), v: _pose(90.0)})[0]            # in: the proxy parks
+    assert [c for c in batch if c.actor_id == proxy][0].transform.location.z > 10000.0
+    actor = be.actorOf(v)
+    batch = _step(be, {ego: _pose(0.0), v: _pose(150.0)})[0]           # out: the actor parks
+    assert [c for c in batch if c.actor_id == actor.id][0].transform.location.z > 10000.0
+
+
+def test_destroy_all_removes_every_vehicle_and_proxy_but_a_physics_ego(spawnCmd):
+    world, client, be = _setup(spares=3)
+    ego = be.spawnVehicle('car', 'passenger', _pose(0.0), 'ego')
+    near = be.spawnVehicle('car', 'passenger', _pose(50.0), 'v1')
+    far = be.spawnVehicle('car', 'passenger', _pose(600.0), 'v2')
+    _step(be, {ego: _pose(0.0), near: _pose(50.0), far: _pose(600.0)})
+    physicsEgo = _Actor('vehicle.tesla.model3')
+    be._egoActor = physicsEgo
+    want = {be.actorOf(ego).id, be.actorOf(near).id} | set(be._proxyHome)
+    want |= {a.id for free in be._spares.values() for a in free}
+    assert be._far[far].proxyId in want
+    client.batches.clear()
+    n = be.destroyAll()
+    assert len(client.batches) == 1 and n == len(want)
+    assert {c.actor_id for c in client.batches[0]} == want and physicsEgo.id not in want
+    assert not be._actors and not be._spares and not be._proxyHome and not be._far

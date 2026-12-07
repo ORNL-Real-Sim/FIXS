@@ -54,6 +54,8 @@ kZAuditStride = 5
 #: falls nor collides; this only has to clear the network, and 200 m clears every
 #: corridor FIXS has imported (MLK's road surface sits near z 205).
 _kParkZ = -200.0
+#: CarlaSetup.ParkOutOfView: 15 km up is steeper above every view camera than its frame reaches.
+_kParkOutOfViewZ = 15000.0
 
 # The SUMO/FIXS wire carries the FRONT-of-vehicle position; a CARLA actor
 # transform is the actor PIVOT, which sits at the bounding-box CENTRE
@@ -73,9 +75,9 @@ _kDefaultExtent = carla.Vector3D(2.3, 1.0, 0.75)
 # collision test, which 0.1 did not for the larger blueprints. Measured: 0.1 ->
 # 9 of 197 refused, 0.2 and above -> 0. See FIXS#373 / PR #374.
 _kSpawnOffsetZ = 0.5
-#: Where far-traffic proxies wait unused, and where vehicles for a proxy handover are created.
-_kProxyParkZ = _kParkZ - 50.0
-_kHandoverParkZ = _kParkZ - 100.0
+#: Where far-traffic proxies wait unused, and where vehicles for a proxy handover are created, from the park height.
+_kProxyParkDz = -50.0
+_kHandoverParkDz = -100.0
 #: Virtual handles start here when proxies are on, clear of any CARLA actor id.
 _kFirstVirtualHandle = 1 << 30
 
@@ -139,11 +141,12 @@ class CarlaBackend(IVirEnvBackend):
         return self._egoActor
 
     def __init__(self, world, client, useVehicleTypeAsBlueprint, verbose,
-                 sparePoolSize=0):
+                 sparePoolSize=0, parkOutOfView=False):
         self._world = world
         self._client = client
         self._useVType = useVehicleTypeAsBlueprint
         self._verbose = verbose
+        self._parkZ = _kParkOutOfViewZ if parkOutOfView else _kParkZ
 
         #: CarlaSetup.SpareVehiclePool -- actors to spawn UP FRONT and hand out
         #: when the traffic arrives. 0 is off, and off is today's behaviour.
@@ -200,7 +203,11 @@ class CarlaBackend(IVirEnvBackend):
         self._meshSub = {}               # mesh with no geometry -> the one used instead
         self._collisionPending = []      # proxy ids CARLA did not list yet, retried after the tick
         self._farStats = dict(promoted=0, demoted=0, proxiesSpawned=0, handoverFailed=0,
-                              peakActors=0, peakProxies=0, proxyFailed=0)
+                              peakActors=0, peakProxies=0, proxyFailed=0, liveSpawned=0,
+                              borrowed=0, actorsReused=0)
+        self._proxyPoolSize = 0
+        self._proxyPoolReady = False         # warm-up pool made: a spawn after this is mid-run
+        self._actorHome = {}                 # vehicle actor id -> its park slot
 
     # --- logging -----------------------------------------------------------
     def log(self, msg):
@@ -286,14 +293,10 @@ class CarlaBackend(IVirEnvBackend):
 
     # --- the spare pool ----------------------------------------------------
     def _parkTransform(self, i, cols=25, pitch=8.0):
-        """A lattice well below the road surface, keyed off the map's own extent.
+        """A lattice clear of the road network over the map's spawn-point centre, at the park height.
 
-        Physics is off, so a parked actor neither falls nor collides; the depth
-        only has to clear the network. Measured on the MLK corridor (road surface
-        ~z 205): 250 of 250 spawned at z = -200, none failed. WHERE they sit makes
-        no difference to what they cost -- 0.030 ms/tick each below the map
-        against 0.039 ms/tick 20 km away -- so this is about not colliding with
-        the road, not about hiding them from the camera.
+        Physics is off, so a parked actor neither falls nor collides. Below the map it is
+        still in a street-level camera's frame and drawn; 15 km up (ParkOutOfView) it is not.
         """
         cx, cy = 0.0, 0.0
         spawn = self._map.get_spawn_points() if self._map is not None else []
@@ -301,7 +304,7 @@ class CarlaBackend(IVirEnvBackend):
             cx = sum(p.location.x for p in spawn) / len(spawn)
             cy = sum(p.location.y for p in spawn) / len(spawn)
         return carla.Transform(carla.Location(
-            x=cx + (i % cols) * pitch, y=cy + (i // cols) * pitch, z=_kParkZ))
+            x=cx + (i % cols) * pitch, y=cy + (i // cols) * pitch, z=self._parkZ))
 
     def _spareBlueprints(self, n):
         """Which blueprints to stock, and how many of each.
@@ -372,6 +375,11 @@ class CarlaBackend(IVirEnvBackend):
         batched against 1.6-3.8 ms to spawn it -- so the leftovers go as soon as
         the burst is over.
         """
+        if self._nearFar is not None:
+            # With far-traffic proxies the pool is what handovers draw from, and destroying
+            # the leftovers in one batch stalls a tick: size the pool instead, and keep it.
+            print('Spare vehicle pool: kept (%d parked) for far-traffic handovers.' % self._sparesLeft)
+            return 0
         left = [a for free in self._spares.values() for a in free]
         self._spares = {}
         self._sparesLeft = 0
@@ -458,7 +466,10 @@ class CarlaBackend(IVirEnvBackend):
             self._parkProxy(rec)
         actor = self._actors.pop(h, None)
         if actor is not None:
-            actor.destroy()
+            if rec is not None and not rec.pinned:
+                self._parkActor(actor, rec.bpId)   # far traffic: the next arrival of this model reuses it
+            else:
+                actor.destroy()
         # Drop the applied-pose record too. Left behind, it would grow for the
         # whole run (a thousand-plus arrived vehicles over a few minutes) and a
         # destroyed actor's pose would stay queryable through lastAppliedPose(),
@@ -643,7 +654,7 @@ class CarlaBackend(IVirEnvBackend):
     # ------------------------------------------------------------------------
     #  Far-traffic proxies (CarlaSetup.FarTrafficProxyRadius)
     # ------------------------------------------------------------------------
-    def enableFarTrafficProxies(self, radius, pinnedIds=(), spectator=None):
+    def enableFarTrafficProxies(self, radius, pinnedIds=(), spectator=None, poolSize=0):
         """Show vehicles farther than `radius` m from every focus point as static meshes.
 
         Focus points are the physics ego, every vehicle in `pinnedIds` (always a real
@@ -654,6 +665,7 @@ class CarlaBackend(IVirEnvBackend):
             return
         self._nearFar = NearFar(radius)
         self._pinnedIds = set(i for i in pinnedIds if i)
+        self._proxyPoolSize = max(0, int(poolSize or 0))
         self._spectator = spectator
         print('Far-traffic proxies: vehicles beyond %g m of the ego, %s and the CARLA '
               'window are drawn as static meshes.'
@@ -675,6 +687,7 @@ class CarlaBackend(IVirEnvBackend):
                     return kNoHandle
                 actor.set_simulate_physics(False)
             self._actors[h] = actor
+            self._peakMapped = max(self._peakMapped, len(self._actors))
             rec.shown = True
         self._nextHandle += 1
         self._far[h] = rec
@@ -701,7 +714,7 @@ class CarlaBackend(IVirEnvBackend):
     def _parkProxy(self, rec):
         pid, rec.proxyId = rec.proxyId, None
         self._batch.append(carla.command.ApplyTransform(
-            pid, self._slotTransform(self._proxyHome[pid], _kProxyParkZ)))
+            pid, self._slotTransform(self._proxyHome[pid], self._parkZ + _kProxyParkDz)))
         self._proxyFree.setdefault(rec.mesh, []).append(pid)
 
     def _spawnProxyBatch(self, meshes):
@@ -712,7 +725,7 @@ class CarlaBackend(IVirEnvBackend):
             self._proxySlots += 1
             slots.append(k)
             cmds.append(carla.command.SpawnActor(
-                self._proxyBlueprint(mesh), self._slotTransform(k, _kProxyParkZ)).then(
+                self._proxyBlueprint(mesh), self._slotTransform(k, self._parkZ + _kProxyParkDz)).then(
                 carla.command.SetSimulatePhysics(carla.command.FutureActor, False)))
         out = []
         for k, res in zip(slots, self._client.apply_batch_sync(cmds, False)):
@@ -722,6 +735,8 @@ class CarlaBackend(IVirEnvBackend):
                 continue
             self._proxyHome[res.actor_id] = k
             self._farStats['proxiesSpawned'] += 1
+            if self._proxyPoolReady:
+                self._farStats['liveSpawned'] += 1
             out.append(res.actor_id)
         self._dropCollisions([pid for pid in out if pid is not None])
         return out
@@ -775,6 +790,34 @@ class CarlaBackend(IVirEnvBackend):
             print('[Warning] far-traffic proxies: no geometry in %s; those vehicles use %s.'
                   % (', '.join(m.rsplit('/', 1)[1] for m in bad), fallback.rsplit('/', 1)[1]
                      if self._meshSub[bad[0]] else 'a vehicle actor'), file=sys.stderr)
+        self._fillProxyPool()
+
+    def _fillProxyPool(self):
+        """Make CarlaSetup.FarTrafficProxyPool proxies now, in the warm-up's dead time.
+
+        Spread like the spare pool: round-robin over the passenger blueprints, each
+        through its own body mesh, so the mix follows the vehicles' seeded draw.
+        """
+        have = sum(len(v) for v in self._proxyFree.values())
+        pool = BridgeHelper._BY_VCLASS.get('passenger') or ()
+        meshes = []
+        for i in range(max(0, self._proxyPoolSize - have)):
+            m = proxyMeshFor(pool[i % len(pool)], 'passenger') if pool else ''
+            m = self._meshSub.get(m, m)
+            if m in self._meshInfo:
+                meshes.append(m)
+        if meshes:
+            self._client.set_timeout(kMeshLoadTimeoutS)
+            try:
+                pids = self._spawnProxyBatch(meshes)
+            finally:
+                self._client.set_timeout(kClientTimeoutS)
+            for m, pid in zip(meshes, pids):
+                if pid is not None:
+                    self._proxyFree.setdefault(m, []).append(pid)
+            print('Far-traffic proxy pool: %d parked across %d bodies before the traffic arrives.'
+                  % (sum(len(v) for v in self._proxyFree.values()), len(self._proxyFree)))
+        self._proxyPoolReady = True
 
     def _proxyTransform(self, h, rec):
         """Where the proxy goes: its OWN nose on the FIXS front, its box bottom on the road."""
@@ -805,7 +848,12 @@ class CarlaBackend(IVirEnvBackend):
             loc = self._spectator.get_location()
             focus.append((loc.x, loc.y))
         self._spectatorFocus = None
-        return focus
+        # The ego and a camera above it are one place: check each spot once.
+        merged = []
+        for f in focus:
+            if all((f[0] - g[0]) ** 2 + (f[1] - g[1]) ** 2 > 25.0 for g in merged):
+                merged.append(f)
+        return merged
 
     def _resolveFarTraffic(self):
         """Decide actor or proxy for every vehicle, swap the ones that crossed, queue the moves.
@@ -855,16 +903,20 @@ class CarlaBackend(IVirEnvBackend):
     def _promote(self, h, rec):
         """Proxy -> vehicle actor. False (stays a proxy, retried next tick) if CARLA refuses."""
         actor = self._takeSpare(rec.bpId)
-        if actor is None:
+        if actor is not None:
+            self._farStats['actorsReused'] += 1
+        else:
             self._handoverSlot += 1
             actor = self._world.try_spawn_actor(
                 self._bpLib.find(rec.bpId),
-                self._slotTransform(self._handoverSlot, _kHandoverParkZ))
+                self._slotTransform(self._handoverSlot, self._parkZ + _kHandoverParkDz))
             if actor is None:
                 self._farStats['handoverFailed'] += 1
                 return False
             actor.set_simulate_physics(False)
+            self._actorHome[actor.id] = self._handoverSlot
         self._actors[h] = actor
+        self._peakMapped = max(self._peakMapped, len(self._actors))
         if rec.proxyId is not None:
             self._parkProxy(rec)
         if rec.shown:
@@ -878,23 +930,56 @@ class CarlaBackend(IVirEnvBackend):
         actor = self._actors.pop(h, None)
         self._extentX.pop(h, None)
         if actor is not None:
-            self._batch.append(carla.command.DestroyActor(actor.id))
+            self._parkActor(actor, rec.bpId)
             self._farStats['demoted'] += 1
         free = self._proxyFree.get(rec.mesh)
+        if not free:
+            other = self._borrowMesh(rec.mesh)
+            if other is not None:
+                rec.mesh = other
+                free = self._proxyFree[other]
+                self._farStats['borrowed'] += 1
         if free:
             rec.proxyId = free.pop()
         rec.near = False
         rec.shown = True
+
+    def _parkActor(self, actor, bpId):
+        """Park a vehicle actor and keep it for the next vehicle of that blueprint."""
+        k = self._actorHome.get(actor.id)
+        if k is None:
+            self._handoverSlot += 1
+            k = self._actorHome[actor.id] = self._handoverSlot
+        self._batch.append(carla.command.ApplyTransform(
+            actor.id, self._slotTransform(k, self._parkZ + _kHandoverParkDz)))
+        self._spares.setdefault(bpId, []).append(actor)
+        self._sparesLeft += 1
+
+    def _borrowMesh(self, mesh):
+        """(mesh) -> the free body nearest it in length, or None when every body is in use."""
+        want = self._meshInfo.get(mesh, (2.4,))[0]
+        best = None
+        for m, free in self._proxyFree.items():
+            if free and m in self._meshInfo:
+                d = abs(self._meshInfo[m][0] - want)
+                if best is None or d < best[0]:
+                    best = (d, m)
+        return best[1] if best else None
 
     def farTrafficReport(self):
         """() -> string -- what the proxies did this run; '' when off."""
         if self._nearFar is None:
             return ''
         st = self._farStats
+        need = st['peakProxies']
+        pool = ('; pool %d, %d spawned mid-run, %d borrowed another body, %d vehicle actors parked at the end%s'
+                % (self._proxyPoolSize, st['liveSpawned'], st['borrowed'], self._sparesLeft,
+                   '' if not st['liveSpawned'] else
+                   ' -- CarlaSetup.FarTrafficProxyPool: %d covers it' % (self._proxyPoolSize + st['liveSpawned'])))
         return ('Far-traffic proxies (radius %g m): peak %d vehicle actors, %d proxies; '
-                '%d handed to an actor, %d to a proxy; %d proxies spawned%s%s'
-                % (self._nearFar.radius, st['peakActors'], st['peakProxies'], st['promoted'],
-                   st['demoted'], st['proxiesSpawned'],
+                '%d handed to an actor (%d reused a parked one), %d to a proxy; %d proxies spawned%s%s%s'
+                % (self._nearFar.radius, st['peakActors'], need, st['promoted'], st['actorsReused'],
+                   st['demoted'], st['proxiesSpawned'], pool,
                    ', %d proxy spawns refused' % st['proxyFailed'] if st['proxyFailed'] else '',
                    ', %d actor spawns refused (kept as proxies)' % st['handoverFailed']
                    if st['handoverFailed'] else ''))
@@ -1141,3 +1226,20 @@ class CarlaBackend(IVirEnvBackend):
             self._egoActor.destroy()
             self._egoActor = None
         self._egoAwaitingSnapshot = False
+
+    def destroyAll(self):
+        """() -> int -- destroy, in one batch, every vehicle and proxy this backend made except a physics ego."""
+        ids = {a.id for a in self._actors.values()}
+        ids.update(a.id for free in self._spares.values() for a in free)
+        ids.update(self._proxyHome)
+        ids.update(rec.proxyId for rec in self._far.values() if rec.proxyId is not None)
+        if self._egoActor is not None:
+            ids.discard(self._egoActor.id)
+        if ids and self._client is not None:
+            self._client.apply_batch_sync([carla.command.DestroyActor(i) for i in ids], False)
+        self._actors.clear()
+        self._spares, self._sparesLeft = {}, 0
+        self._proxyHome.clear()
+        self._proxyFree.clear()
+        self._far.clear()
+        return len(ids)
