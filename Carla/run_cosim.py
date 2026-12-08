@@ -1602,6 +1602,7 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
         # Supervise: block on the front process but surface it if any other
         # component dies first - otherwise a dead TrafficLayer just looks like a freeze.
         import peer
+        failed = False
         while _alive(front):
             # The control socket is a component like any other: if the CARLA host
             # hangs up - its Ctrl+C, its CARLA dying, the network going - the feed
@@ -1610,6 +1611,7 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
             if peer.gone(ctl_sock):
                 print("[cosim] the CARLA host disconnected; the feed has stopped. "
                       "Shutting the stack down.")
+                failed = True
                 break
             dead = [(n, p.returncode) for n, p in procs
                     if n != front_name and not _alive(p)]
@@ -1631,6 +1633,7 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
                     broke = ", ".join(f"{n} ({rc})" for n, rc in dead if rc != 0)
                     print(f"[cosim] {broke} exited while the co-sim was running; "
                           f"the feed has stopped. Shutting the stack down.")
+                    failed = True
                 break
             time.sleep(1.0)
         if _finish_reason() is not None:
@@ -1640,7 +1643,8 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
             rc = 0
         else:
             print(f"[cosim] {front_name} exited ({rc}); stopping the stack.")
-        return rc
+        # The front is still alive when another component broke: the run still failed.
+        return rc or (1 if failed else 0)
     finally:
         for name, p in reversed(procs):
             if p.poll() is None:
