@@ -47,7 +47,10 @@ Schema (schema: 1)
       },
       "carla_args": {                   # optional: options for the CARLA server
         "-quality-level": "Low"         #   run_cosim launches. null drops one it
-      }                                 #   passes; "" passes a bare -option.
+      },                                #   passes; "" passes a bare -option.
+      "batch": {                        # optional: run_cosim --batch sheet columns
+        "columns": {"egoDepart": "--egoDepart"}   # that become this app's flags
+      }
     }
   ]
 }
@@ -355,6 +358,24 @@ def _normalize_config(raw, app_id):
             "engine": engine}
 
 
+def _normalize_batch(raw, app_id):
+    """The app's `batch` block -> {"columns": {sheet column: app flag}} (fixs.batch sheets)."""
+    if raw is None:
+        return {"columns": {}}
+    columns = raw.get("columns") if isinstance(raw, dict) else None
+    if not isinstance(columns, dict):
+        _warn(f"app '{app_id}': 'batch' needs a 'columns' object; ignoring it.")
+        return {"columns": {}}
+    clean = {}
+    for column, flag in columns.items():
+        if isinstance(column, str) and column.strip() and isinstance(flag, str)                 and flag.strip().startswith("-"):
+            clean[column.strip()] = flag.strip()
+        else:
+            _warn(f"app '{app_id}': batch column '{column}' -> {flag!r} is not a "
+                  f"column name and a -flag; ignoring it.")
+    return {"columns": clean}
+
+
 def _normalize_app(raw):
     """One manifest entry -> a normalized app dict, or None if unusable."""
     if not isinstance(raw, dict):
@@ -425,6 +446,7 @@ def _normalize_app(raw):
     # only the app knows which it is.
     needs_map_sumo = bool(raw.get("needs_map_sumo"))
     return {"id": app_id,
+            "batch": _normalize_batch(raw.get("batch"), app_id),
             "title": (raw.get("title") or "").strip() or app_id,
             "dir": (raw.get("dir") or "").strip() or app_id,
             "note": (raw.get("note") or "").strip() or None,

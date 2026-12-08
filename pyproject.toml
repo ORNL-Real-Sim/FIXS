@@ -23,6 +23,8 @@ dependencies = [
     "pyyaml",
     "shapely",
     "lxml",
+    # CommonLib/fixs/batch.py reads and writes run sheets (run_cosim --batch).
+    "openpyxl",
     # ViewSetup camera windows, recordings and their HUD (Carla/VirEnv/CarlaViews.py, CarlaHud.py).
     "opencv-python",
     "pillow",

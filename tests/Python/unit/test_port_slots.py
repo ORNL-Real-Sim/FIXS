@@ -545,8 +545,8 @@ def test_a_slot_with_a_dyno_waiting_is_not_taken_by_another_rung(registry, rung2
     monkeypatch.setattr(run_cosim, "_udp_bound", lambda: {20170: 1})
     monkeypatch.setattr(run_cosim.run_registry.Ownership, "of", lambda self, pid: None)
     f = ps.discover(rung2)
-    assert "UDP port 20170" in run_cosim._slot_busy(f, 1, False, True)
-    assert run_cosim._slot_busy(f, 2, False, True) is None
+    assert "UDP port 20170" in run_cosim._slot_busy(f, 1, False, True, auto=True)
+    assert run_cosim._slot_busy(f, 2, False, True, auto=True) is None
 
 
 def test_writing_the_same_slot_yaml_again_while_it_is_open_succeeds(rung2, tmp_path):
@@ -557,3 +557,57 @@ def test_writing_the_same_slot_yaml_again_while_it_is_open_succeeds(rung2, tmp_p
         assert ps.write_slot_yaml(rung2, dst, 3, "eco-1")[1337] == 20300
         held.read()
     assert not [p for p in os.listdir(tmp_path / "run") if p.endswith(".tmp")]
+
+
+def test_a_dyno_waiting_on_a_slot_asked_for_by_number_is_accepted(registry, rung2, monkeypatch):
+    """A mock dyno started by hand on slot 1 (#494); auto still leaves that slot alone."""
+    monkeypatch.setattr(run_cosim, "_listeners", lambda: {})
+    monkeypatch.setattr(run_cosim, "_udp_bound", lambda: {20170: 1})
+    monkeypatch.setattr(run_cosim.run_registry.Ownership, "of", lambda self, pid: None)
+    f = ps.discover(rung2)
+    assert run_cosim._slot_busy(f, 1, False, True) is None
+    assert "UDP port 20170" in run_cosim._slot_busy(f, 1, False, True, auto=True)
+
+
+def test_a_slot_whose_dyno_port_another_run_holds_is_still_busy(registry, rung2, monkeypatch):
+    monkeypatch.setattr(run_cosim, "_listeners", lambda: {})
+    monkeypatch.setattr(run_cosim, "_udp_bound", lambda: {20170: 1})
+    other = rr.Run.start(app_id="eco")
+    try:
+        monkeypatch.setattr(run_cosim.run_registry.Ownership, "of",
+                            lambda self, pid: (rr.find(other.id), {}))
+        assert "UDP port 20170" in run_cosim._slot_busy(ps.discover(rung2), 1, False, True)
+    finally:
+        other.close()
+
+
+def test_a_held_reply_port_still_makes_a_numbered_slot_busy(registry, rung2, monkeypatch):
+    monkeypatch.setattr(run_cosim, "_listeners", lambda: {})
+    monkeypatch.setattr(run_cosim, "_udp_bound", lambda: {20170: 1, 20171: 1})
+    monkeypatch.setattr(run_cosim.run_registry.Ownership, "of", lambda self, pid: None)
+    assert "UDP port 20171" in run_cosim._slot_busy(ps.discover(rung2), 1, False, True)
+
+
+def test_a_batch_run_keeps_its_fixs_files_in_its_batch_folder(registry, rung2, tmp_path,
+                                                             monkeypatch):
+    """Under run_cosim --batch the FIXS run dir is <batch run>/fixs/ and outlives the run (#494)."""
+    import json
+    batch_run = tmp_path / "batch" / "e1"
+    monkeypatch.setenv("FIXS_BATCH_RUN_DIR", str(batch_run))
+    monkeypatch.setattr(run_cosim, "_listeners", lambda: {1337: 1})
+    monkeypatch.setattr(run_cosim.run_registry.Ownership, "of", lambda self, pid: None)
+    try:
+        run_cosim._begin_run({"id": "eco"}, rung2, None)
+        run_cosim._claim_slot(_args(slot="auto"), rung2)
+        stack = run_cosim._stack_yaml(rung2)
+        fixs_dir = str(batch_run / "fixs")
+        assert os.environ["FIXS_RUN_DIR"] == fixs_dir
+        assert os.path.dirname(stack) == fixs_dir
+        rec = json.load(open(os.path.join(fixs_dir, run_cosim.RUN_RECORD)))
+        assert rec["run"] == run_cosim._RUN.id and rec["slot"] == 1
+        assert os.path.isfile(os.path.join(fixs_dir, run_cosim.STACK_YAML_COPY))
+    finally:
+        if run_cosim._SLOT["held"]:
+            run_cosim._SLOT["held"].release()
+        run_cosim._RUN.close()
+    assert os.path.isfile(os.path.join(fixs_dir, run_cosim.RUN_RECORD))
