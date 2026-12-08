@@ -82,6 +82,7 @@ class ConfigHelper:
         self.simulation_setup["EnableRealSim"] = self.parserFlag(simulation_node, "EnableRealSim", True)
         self.simulation_setup["EnableVerboseLog"] = self.parserFlag(simulation_node, "EnableVerboseLog", False)
         self.simulation_setup["EnableTimingReport"] = self.parserFlag(simulation_node, "EnableTimingReport", False)
+        self.simulation_setup["PublishSubscribedOnly"] = self.parserFlag(simulation_node, "PublishSubscribedOnly", False)
         self.simulation_setup["SimulationEndTime"] = self.parserDouble(simulation_node, "SimulationEndTime", 90000)
         self.simulation_setup["EnableExternalDynamics"] = self.parserFlag(simulation_node, "EnableExternalDynamics", False)
         self.simulation_setup["SelectedTrafficSimulator"] = self.parserString(simulation_node, "SelectedTrafficSimulator", "SUMO")
@@ -197,6 +198,20 @@ class ConfigHelper:
         # vehicle count; the bridge prints the peak it saw at shutdown. Python
         # bridge only -- VirCarlaEnv.exe ignores it. Why: FIXS#373 / PR #374.
         self.Carla_setup["SpareVehiclePool"] = self.parserInteger(carla_node, "SpareVehiclePool", 0)
+        # Metres. Traffic farther than this from the ego, every view target, every
+        # InterestedId and the CARLA window is drawn as a static car mesh instead of a
+        # vehicle actor. 0 is off. Python bridge only -- VirCarlaEnv.exe ignores it.
+        self.Carla_setup["FarTrafficProxyRadius"] = self.parserDouble(carla_node, "FarTrafficProxyRadius", 0.0)
+        # Proxies made during the warm-up, so the traffic's arrival does not spawn them. 0 = on demand.
+        self.Carla_setup["FarTrafficProxyPool"] = self.parserInteger(carla_node, "FarTrafficProxyPool", 0)
+        # Spares and unused proxies parked 15 km up, out of every view camera, not under the map.
+        self.Carla_setup["ParkOutOfView"] = self.parserFlag(carla_node, "ParkOutOfView", True)
+        # The bridge destroys the vehicles and proxies it made when it exits, so a reused CARLA starts empty.
+        self.Carla_setup["DestroyActorsOnExit"] = self.parserFlag(carla_node, "DestroyActorsOnExit", True)
+        # View cameras made and rendered at start-up, not when their target first appears. Python bridge only.
+        self.Carla_setup["ViewPrewarm"] = self.parserFlag(carla_node, "ViewPrewarm", True)
+        # CARLA renders freely while the bridge waits out a warm-up, so the GPU keeps its clock. Python bridge only.
+        self.Carla_setup["RenderWhileWaiting"] = self.parserFlag(carla_node, "RenderWhileWaiting", True)
 
         # Spectator BEV follow (rigid top-down snap). Default ON, 50 m up, north-up.
         self.Carla_setup["CenteredViewId"] = self.parserString(carla_node, "CenteredViewId", "ego")
