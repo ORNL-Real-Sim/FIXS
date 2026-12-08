@@ -77,6 +77,7 @@ aliasing something about to be overwritten.
 
 import atexit
 import dataclasses
+import json
 import math
 import os
 import socket
@@ -91,7 +92,7 @@ from CommonLib.SocketHelper import SocketHelper
 from CommonLib.VehDataMsgDefs import VehData
 
 __all__ = [
-    'connect', 'recv', 'send', 'close', 'running',
+    'connect', 'recv', 'send', 'close', 'running', 'finish',
     'simulationEndTime',
     'sim', 'vehicle', 'trafficlight', 'launch',
     'emit', 'transport', 'commandKind',
@@ -739,7 +740,7 @@ def connect(configPath=None, *, port=None, host=None, ego=None,
         controller must not have.
     """
     global _helper, _sock, _egoIds, _declaredFields, _role
-    global _running, _connectedConfigPath
+    global _running, _connectedConfigPath, _finishReason
     global sim, vehicle, trafficlight, _noTick
 
     if role not in _ROLES:
@@ -783,6 +784,7 @@ def connect(configPath=None, *, port=None, host=None, ego=None,
     trafficlight = _TrafficLightView(unavailable=_NO_TICK_YET)
     _connectedConfigPath = configPath
     _running = True
+    _finishReason = None
     atexit.register(close)          # an unanswered tick must still go out
     return host, int(port)
 
@@ -910,6 +912,73 @@ def close():
     trafficlight = _TrafficLightView(unavailable=_NOT_CONNECTED)
 
 
+#: The run folder's file fixs.finish() writes; the bridge and run_cosim watch for it.
+FINISH_FILE = 'finish.json'
+#: The reason this process passed to finish(), or None.
+_finishReason: typing.Optional[str] = None
+
+
+def _finishPath():
+    runDir = os.environ.get('FIXS_RUN_DIR')
+    return os.path.join(runDir, FINISH_FILE) if runDir else None
+
+
+def finish(reason='finished'):
+    """(str) -> bool -- end the co-simulation cleanly at the next step.
+
+    Under run_cosim the bridge stops at its next tick boundary and runs its normal
+    shutdown, the rig's STOP included, and the run ends as succeeded. In this
+    process ``fixs.running`` goes False and the next ``fixs.recv()`` raises
+    Shutdown, so the loop ends the way it does when TrafficLayer ends the run::
+
+        while fixs.running:
+            fixs.recv()
+            ...
+            fixs.send()
+            if tripDone:
+                fixs.finish('trip complete')
+
+    Safe outside run_cosim and safe to repeat; the first reason is kept. Returns
+    True when the request reached the run (run_cosim's run folder), else False.
+    """
+    global _finishReason, _running
+    if _finishReason is None:
+        _finishReason = str(reason or 'finished')
+    _running = False
+    path = _finishPath()
+    if path is None:
+        return False
+    if os.path.exists(path):
+        return True
+    record = {'reason': _finishReason, 'pid': os.getpid(),
+              'at': _time.strftime('%Y-%m-%d %H:%M:%S'),
+              'sim_time': _simTime if _sock is not None else None}
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(record, f, indent=2)
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f'[fixs] finish: could not write {path} ({exc})', flush=True)
+        return False
+    print(f'[fixs] finish requested: {_finishReason}', flush=True)
+    return True
+
+
+def _finishRequested():
+    """The reason a finish was asked for, by this process or another of the run, else None."""
+    if _finishReason is not None:
+        return _finishReason
+    path = _finishPath()
+    if path is None or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding='utf-8') as f:
+            return str(json.load(f).get('reason') or 'finished')
+    except (OSError, ValueError, AttributeError):
+        return 'finished'        # mid-replace or unreadable: it exists, so it was asked
+
+
 # ---------------------------------------------------------------------------
 # The tick
 # ---------------------------------------------------------------------------
@@ -931,7 +1000,7 @@ def recv():
     end in the middle of a tick this loop has already entered; catch it only if
     there is something to do on the way out.
 
-    :raises Shutdown: TrafficLayer has ended the run.
+    :raises Shutdown: TrafficLayer has ended the run, or finish() was called.
     :raises ProtocolError: the previous tick was never answered. TrafficLayer
         does not advance until every subscriber has replied, so a missing send()
         would otherwise surface as an unexplained hang here.
@@ -945,6 +1014,10 @@ def recv():
             f'tick {_simTime:.2f} was received but never answered. Call '
             f'fixs.send() before fixs.recv().'
         )
+
+    if _finishReason is not None:
+        _running = False
+        raise Shutdown(f'the run was finished: {_finishReason}')
 
     _helper.clear_data()
     simState, simTime = _helper.recv_data(_sock)

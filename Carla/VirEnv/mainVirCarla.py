@@ -523,8 +523,14 @@ def main(argv=None):
         if views.active():
             phase["views"] = 0.0
         entry = EntryWatch(kEntryReportSteps)
+        from CommonLib import fixs as _fixs
 
         while simTime < simEndTime:
+            # fixs.finish(), from the app or the controller: stop at this tick boundary.
+            finished = _fixs._finishRequested()
+            if finished is not None:
+                print('Run finished at t=%.2f: %s' % (simTime, finished), flush=True)
+                break
             entry.stepStart(phase)
             # ---- core: recv (only on the feed boundary) -> spawn / pose (batch)
             #      / despawn; the refresh interpolates EVERY sub-step ------------
