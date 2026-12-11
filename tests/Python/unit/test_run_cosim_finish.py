@@ -51,6 +51,26 @@ def test_finish_reason_is_read_from_the_run_dir(run_dir):
     assert run_cosim._finish_reason() == "trip done"
 
 
+def test_markers_are_read_where_the_run_writes_them_not_the_lease_dir(run_dir, tmp_path,
+                                                                       monkeypatch):
+    """FIXS_RUN_DIR may be elsewhere than the lease dir (a sheet batch's <run>/fixs/)."""
+    files = tmp_path / "batch_run" / "fixs"
+    files.mkdir(parents=True)
+    monkeypatch.setenv("FIXS_RUN_DIR", str(files))
+    _info(run_dir)
+    rig = link.UdpRig("127.0.0.1", 1, 0, log=lambda m: None)
+    try:
+        with pytest.raises(link.RigError):
+            raise rig._fault("rig 127.0.0.1:1 reported a fault (3)")
+    finally:
+        rig.close()
+    assert fixs.finish("trip done")
+    assert not os.listdir(run_dir)
+    assert run_cosim._finish_reason() == "trip done"
+    run_cosim._fold_run_markers()
+    assert _read_info()["rig_fault"] is True
+
+
 def test_after_a_finish_the_front_shuts_down_then_the_app_exits(run_dir):
     front = _py("import time; time.sleep(1.5)")
     app = _py("import time; time.sleep(2.5)")

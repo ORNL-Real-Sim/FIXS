@@ -1141,13 +1141,22 @@ RIG_START_FILE = "rig_start.json"
 _FOLD_AT_EXIT = []
 
 
+def _marker_path(name):
+    """A marker in the FIXS_RUN_DIR this run handed its processes, or None outside a run."""
+    if _RUN is None:
+        return None
+    return os.path.join(os.environ.get("FIXS_RUN_DIR") or _RUN.dir, name)
+
+
 def _run_marker(name):
-    return run_registry._read_json(os.path.join(_RUN.dir, name)) if _RUN is not None else None
+    path = _marker_path(name)
+    return run_registry._read_json(path) if path else None
 
 
 def _finish_reason():
     """Why fixs.finish() ended this run, or None if nothing called it."""
-    if _RUN is None or not os.path.isfile(os.path.join(_RUN.dir, FINISH_FILE)):
+    path = _marker_path(FINISH_FILE)
+    if not path or not os.path.isfile(path):
         return None
     record = _run_marker(FINISH_FILE)
     return str((record or {}).get("reason") or "finished")
