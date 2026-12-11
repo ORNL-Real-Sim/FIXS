@@ -363,6 +363,44 @@ def test_a_rig_fault_stops_the_batch_whatever_on_fail_says(stub, on_fail):
     assert rc == 1
 
 
+# run_cosim's own marker reading, its lease dir kept apart from the batch run's fixs/.
+_MARKER_STUB = textwrap.dedent('''
+    import json, os, sys, tempfile
+    from types import SimpleNamespace
+    sys.path[:0] = [%r, %r]
+    import run_cosim
+    from CommonLib import fixs
+    from CommonLib.xil import link
+    args = sys.argv[1:]
+    appArgs = next(a.split('=', 1)[1] for a in args if a.startswith('--app-args='))
+    run_cosim._RUN = SimpleNamespace(dir=tempfile.mkdtemp(), id='r1', lease={})
+    run_cosim._RUN_INFO = args[args.index('--run-info') + 1]
+    os.environ['FIXS_RUN_DIR'] = run_cosim._run_files_dir()
+    json.dump({'run': 'r1'}, open(run_cosim._RUN_INFO, 'w'))
+    if '--mode rigfault' in appArgs:
+        rig = link.UdpRig('127.0.0.1', 1, 0, log=lambda m: None)
+        rig._fault('rig reported FAULT (3)')
+        rig.close()
+    fixs.finish('trip done')
+    run_cosim._fold_run_markers()
+    sys.exit(0 if run_cosim._finish_reason() == 'trip done' else 4)
+''' % (ROOT, os.path.join(ROOT, 'Carla')))
+
+
+@pytest.mark.skipif(not hasattr(run_cosim, '_fold_run_markers'),
+                    reason='this run_cosim does not fold rig markers into --run-info')
+def test_run_cosim_finds_the_markers_a_batch_run_leaves_in_its_fixs_folder(repo, monkeypatch):
+    root, apps = repo
+    p = root / 'run_cosim_markers.py'
+    p.write_text(_MARKER_STUB)
+    monkeypatch.setattr(batch, 'RUN_COSIM', str(p))
+    rc, bd = _go((root, apps), 'app,mode\ndemo,"finish,rigfault,finish"\n', on_fail='next')
+    status = json.load(open(os.path.join(bd, 'batch_status.json')))
+    assert [r['status'] for r in status['results']] == ['ok', 'rig_fault', 'pending']
+    assert os.path.isfile(os.path.join(bd, 'mode-rigfault', 'fixs', 'rig_fault.json'))
+    assert rc == 1
+
+
 def test_a_run_past_the_wall_limit_is_a_timeout(stub):
     rc, bd = _go(stub, 'app,mode\ndemo,sleep\n', timeout_s=3)
     assert [r['status'] for r in _results(bd)] == ['timeout']
