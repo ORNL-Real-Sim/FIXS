@@ -1616,9 +1616,7 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
             dead = [(n, p.returncode) for n, p in procs
                     if n != front_name and not _alive(p)]
             if dead:
-                # An app component that ran to its own end is a FINISHED run, not a
-                # failure - saying "the feed has stopped" for a clean exit sends
-                # people looking for a crash that did not happen.
+                # A component that exited 0 ended the run; it did not break it.
                 if _finish_reason() is not None:
                     pass                    # _await_finish, below
                 elif all(rc == 0 for _n, rc in dead):
@@ -4714,8 +4712,9 @@ def build_parser():
                     help="the app's own options, as one string (e.g. \"--egoDepart 29400\"); "
                          "handed to its launch command as COSIM_APP_ARGS")
     ap.add_argument("--run-info", default=None, metavar="FILE",
-                    help="also write this run's record (run id, port slot, ports, yaml) to "
-                         "FILE; the run dir holding fixs_run.json is removed when the run ends")
+                    help="also write this run's record (run id, port slot, ports, yaml, and "
+                         "the rig's START stamp and any rig fault) to FILE; the run dir "
+                         "holding fixs_run.json is removed when the run ends")
     return ap
 
 

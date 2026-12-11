@@ -179,11 +179,15 @@ the packet's size.
 | rig -> host | `(-3, v)` | 8 | STOP answered, released at `v`. |
 | rig -> host | `(-4, v)` | 8 | FAULT or e-stop. The run ends with an error. |
 
-START and STOP are resent every second until answered. `HHMMSS` is FIXS's local clock
-at the run's first START as a whole number (14:32:05 is `143205`), the same on every
-resend. The rig names its log `dyno_<its date>_<HHMMSS>.csv`, so a log can be matched to
-its FIXS run. The rig takes the date from its own clock: if it receives `23xxxx` while its
-clock reads `00xxxx` it uses yesterday's date, and the reverse.
+START and STOP are resent every second until answered, and the rig answers each repeat.
+The rig must ramp down on its own when no packet arrives for a few seconds, since a
+killed FIXS never sends STOP.
+
+`HHMMSS` is FIXS's local clock at the run's first START as a whole number (14:32:05 is
+`143205`), the same on every resend. The rig names its log `dyno_<its date>_<HHMMSS>.csv`,
+so a log can be matched to its FIXS run. The rig takes the date from its own clock: if it
+receives `23xxxx` while its clock reads `00xxxx` it uses yesterday's date, and for
+`00xxxx` at `23xxxx` tomorrow's.
 
 FIXS records the stamp in the run's `dyno_events.txt` (in `FIXS_RUN_DIR`) as a line
 `HH:MM:SS  [rig] START stamp 143205 (2026-12-08 14:32:05)`, and on the rig object as
@@ -471,10 +475,14 @@ yaml) into its run dir, `FIXS_RUN_DIR`, for the application to keep with its res
 `run_cosim --list` shows each run's slot and ports.
 
 An application ends a run cleanly with `fixs.finish(reason)`, for example when its trip
-is done. The bridge stops at its next tick boundary and runs its normal shutdown, the
-rig's STOP included; then the application's loop ends (`fixs.running` goes false and the
-next `fixs.recv()` raises `fixs.Shutdown`), and `run_cosim` exits 0. Outside `run_cosim`
-the call only ends the caller's own loop. Needs the Python bridge.
+is done. In the calling process `fixs.running` goes false and the next `fixs.recv()`
+raises `fixs.Shutdown`. The Python bridge stops at its next tick boundary and runs its
+normal shutdown, the rig's STOP included, and `run_cosim` exits with the bridge's code (0
+for a clean shutdown). Only the Python bridge stops at that tick. Outside `run_cosim` the
+call only ends the caller's own loop.
+
+`run_cosim` exits non-zero when a component of the stack (TrafficLayer, the app, the CARLA
+host's connection) breaks while the co-sim is running.
 
 ## Vehicle Message Field Specifications
 
