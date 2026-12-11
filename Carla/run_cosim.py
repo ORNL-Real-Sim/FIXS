@@ -4712,9 +4712,8 @@ def build_parser():
                     help="the app's own options, as one string (e.g. \"--egoDepart 29400\"); "
                          "handed to its launch command as COSIM_APP_ARGS")
     ap.add_argument("--run-info", default=None, metavar="FILE",
-                    help="also write this run's record (run id, port slot, ports, yaml, and "
-                         "the rig's START stamp and any rig fault) to FILE; the run dir "
-                         "holding fixs_run.json is removed when the run ends")
+                    help="also write this run's record (run id, port slot, ports, yaml) to "
+                         "FILE; the run dir holding fixs_run.json is removed when the run ends")
     return ap
 
 
