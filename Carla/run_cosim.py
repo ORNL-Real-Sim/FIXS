@@ -67,6 +67,10 @@ SYNC = os.path.join(os.path.dirname(HERE), "standalone", "run_synchronization",
 PY_BRIDGE = os.path.join(HERE, "VirEnv", "mainVirCarla.py")
 #: Seconds the bridge gets to exit by itself after the rest of the stack finished cleanly.
 FRONT_GRACE_S = 20
+#: After fixs.finish(): seconds the front gets for its shutdown (the rig's STOP included),
+#: then the app gets to write its results, before the stack is stopped.
+FINISH_GRACE_S = 600
+FINISH_APP_GRACE_S = 60
 FIXS_ROOT = os.path.dirname(HERE)          # FIXS/Carla -> FIXS (the fetched bundle root)
 APP_ROOT = os.path.dirname(FIXS_ROOT)      # FIXS -> the app dir (holds initialize.{sh,ps1})
 
@@ -1135,8 +1139,72 @@ def _record_run(user_yaml, stack_yaml):
         run_registry._write_json_atomic(os.path.join(_run_files_dir(), RUN_RECORD), record)
         if _RUN_INFO:
             run_registry._write_json_atomic(_RUN_INFO, record)
+            if not _FOLD_AT_EXIT:
+                import atexit
+                atexit.register(_fold_run_markers)      # runs before the run dir is removed
+                _FOLD_AT_EXIT.append(True)
     except OSError as exc:
         print(f"[cosim] could not write the run record ({exc}).")
+
+
+# Files the run's processes leave in FIXS_RUN_DIR: fixs.FINISH_FILE and
+# CommonLib/xil/link.py's RIG_FAULT_FILE / RIG_START_FILE.
+FINISH_FILE = "finish.json"
+RIG_FAULT_FILE = "rig_fault.json"
+RIG_START_FILE = "rig_start.json"
+_FOLD_AT_EXIT = []
+
+
+def _marker_path(name):
+    """A marker in the FIXS_RUN_DIR this run handed its processes, or None outside a run."""
+    if _RUN is None:
+        return None
+    return os.path.join(os.environ.get("FIXS_RUN_DIR") or _RUN.dir, name)
+
+
+def _run_marker(name):
+    path = _marker_path(name)
+    return run_registry._read_json(path) if path else None
+
+
+def _finish_reason():
+    """Why fixs.finish() ended this run, or None if nothing called it."""
+    path = _marker_path(FINISH_FILE)
+    if not path or not os.path.isfile(path):
+        return None
+    record = _run_marker(FINISH_FILE)
+    return str((record or {}).get("reason") or "finished")
+
+
+def _await_finish(front_name, front, app_proc):
+    """A run ended by fixs.finish(): the front shuts down, then the app exits, on their own."""
+    print(f"[cosim] run finished ({_finish_reason()}); waiting for {front_name} to shut down.")
+    for proc, grace in ((front, FINISH_GRACE_S), (app_proc, FINISH_APP_GRACE_S)):
+        if proc is None:
+            continue
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            print(f"[cosim] still running {grace} s after the finish; stopping it.")
+
+
+def _fold_run_markers():
+    """Add a rig fault and the rig's START stamp, if the run left them, to --run-info."""
+    fault, start = _run_marker(RIG_FAULT_FILE), _run_marker(RIG_START_FILE)
+    if not _RUN_INFO or (fault is None and start is None):
+        return
+    record = run_registry._read_json(_RUN_INFO)
+    if not isinstance(record, dict):
+        return
+    if fault is not None:
+        record["rig_fault"] = True
+        record["rig_fault_error"] = fault.get("error") if isinstance(fault, dict) else None
+    if isinstance(start, dict):
+        record.update({k: start[k] for k in ("start_stamp", "start_date") if k in start})
+    try:
+        run_registry._write_json_atomic(_RUN_INFO, record)
+    except OSError as exc:
+        print(f"[cosim] could not update {_RUN_INFO} ({exc}).")
 
 
 def _stack_yaml(config_yaml):
@@ -1557,6 +1625,7 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
         # Supervise: block on the front process but surface it if any other
         # component dies first - otherwise a dead TrafficLayer just looks like a freeze.
         import peer
+        failed = False
         while _alive(front):
             # The control socket is a component like any other: if the CARLA host
             # hangs up - its Ctrl+C, its CARLA dying, the network going - the feed
@@ -1565,14 +1634,15 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
             if peer.gone(ctl_sock):
                 print("[cosim] the CARLA host disconnected; the feed has stopped. "
                       "Shutting the stack down.")
+                failed = True
                 break
             dead = [(n, p.returncode) for n, p in procs
                     if n != front_name and not _alive(p)]
             if dead:
-                # An app component that ran to its own end is a FINISHED run, not a
-                # failure - saying "the feed has stopped" for a clean exit sends
-                # people looking for a crash that did not happen.
-                if all(rc == 0 for _n, rc in dead):
+                # A component that exited 0 ended the run; it did not break it.
+                if _finish_reason() is not None:
+                    pass                    # _await_finish, below
+                elif all(rc == 0 for _n, rc in dead):
                     print(f"[cosim] {', '.join(n for n, _ in dead)} finished; "
                           f"stopping the stack.")
                     # Let the front finish on its own: its summary and any video are written at exit.
@@ -1584,14 +1654,18 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
                     broke = ", ".join(f"{n} ({rc})" for n, rc in dead if rc != 0)
                     print(f"[cosim] {broke} exited while the co-sim was running; "
                           f"the feed has stopped. Shutting the stack down.")
+                    failed = True
                 break
             time.sleep(1.0)
+        if _finish_reason() is not None:
+            _await_finish(front_name, front, app_proc)
         rc = front.poll()
         if rc is None:
             rc = 0
         else:
             print(f"[cosim] {front_name} exited ({rc}); stopping the stack.")
-        return rc
+        # The front is still alive when another component broke: the run still failed.
+        return rc or (1 if failed else 0)
     finally:
         for name, p in reversed(procs):
             if p.poll() is None:
