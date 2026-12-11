@@ -49,6 +49,19 @@ def _csv(path, text):
     return str(path)
 
 
+#: A batch recorder: keeps its argv, says it records, and stops at batch_done.
+_RECORDER = textwrap.dedent('''
+    import json, os, sys, time
+    d = sys.argv[sys.argv.index('--batch-dir') + 1]
+    json.dump(sys.argv[1:], open(os.path.join(d, 'recorder_args.json'), 'w'))
+    open(os.path.join(d, 'recorder_started'), 'w').close()
+    end = time.time() + 30
+    while time.time() < end and not os.path.exists(os.path.join(d, 'batch_done')):
+        time.sleep(0.1)
+    open(os.path.join(d, 'recorder_done'), 'w').close()
+''')
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     """An app repo with one app, 'demo', mapping egoDepart and record to its flags."""
@@ -63,7 +76,14 @@ def repo(tmp_path, monkeypatch):
         'configs': ['Scen/config_udp.yaml', 'Scen/config_plain.yaml'],
         'batch': {'columns': {'egoDepart': '--egoDepart', 'record': '--record',
                               'mode': '--mode', 'tag': '--runTag'}}})
-    return tmp_path, [app]
+    rec = tmp_path / 'apps' / 'filmed' / 'recording'
+    rec.mkdir(parents=True)
+    (rec / 'rec.py').write_text(_RECORDER)
+    filmed = app_catalog._normalize_app({
+        'id': 'filmed',
+        'batch': {'columns': {'mode': '--mode'},
+                  'recorder': {'script': 'recording/rec.py', 'run_args': '--views --layout b'}}})
+    return tmp_path, [app, filmed]
 
 
 # --------------------------------------------------------------------------- #
@@ -408,6 +428,75 @@ def test_picking_a_sheet_from_batches(stub):
 
 
 # --------------------------------------------------------------------------- #
+# --record: one video of the whole batch
+# --------------------------------------------------------------------------- #
+def _recorder_args(bd):
+    return json.load(open(os.path.join(bd, 'recorder_args.json')))
+
+
+def test_record_starts_the_apps_recorder_beside_the_batch_and_gives_runs_its_args(stub):
+    rc, bd = _go(stub, 'app,mode\nfilmed,"ok,ok"\n', record=True)
+    assert rc == 0
+    args = _recorder_args(bd)
+    assert args[args.index('--batch-dir') + 1] == bd
+    assert args[args.index('--pid') + 1] == str(os.getpid())
+    assert args[args.index('--console-title') + 1] == 'FIXS batch [%s]' % os.path.basename(bd)
+    console = open(os.path.join(bd, 'row2', 'console.log')).read()
+    assert '--mode ok --views --layout b' in console
+    for f in ('recorder_started', 'batch_done', 'recorder_done'):
+        assert os.path.isfile(os.path.join(bd, f)), f
+    log = open(os.path.join(bd, 'batch.log')).read()
+    assert 'recording started' in log and 'recording finished' in log
+
+
+def test_without_record_no_recorder_starts_and_runs_get_no_recorder_args(stub):
+    rc, bd = _go(stub, 'app,mode\nfilmed,ok\n')
+    assert rc == 0 and not os.path.exists(os.path.join(bd, 'recorder_args.json'))
+    assert not os.path.exists(os.path.join(bd, 'batch_done'))
+    assert '--views' not in open(os.path.join(bd, 'row2', 'console.log')).read()
+
+
+def test_record_for_an_app_without_a_recorder_stops_at_the_plan(stub):
+    root, apps = stub
+    p = _csv(root / 'day1.csv', 'app\ndemo\n')
+    lines = []
+    rc = batch.sheet_main(p, root=str(root), apps=apps, interactive=False, yes=True,
+                          record=True, out=lines.append)
+    assert rc == 2 and _calls(root) == []
+    assert any('demo declares no batch recorder' in ln for ln in lines)
+    assert not os.path.isdir(batch.batches_root(str(root)))
+
+
+def test_a_failed_batch_still_tells_the_recorder_it_is_done(stub):
+    rc, bd = _go(stub, 'app,mode\nfilmed,"fail,ok"\n', record=True, on_fail='stop')
+    assert rc == 1
+    assert os.path.isfile(os.path.join(bd, 'batch_done'))
+    assert os.path.isfile(os.path.join(bd, 'recorder_done'))
+
+
+def test_an_interrupted_batch_still_tells_the_recorder_it_is_done(stub, monkeypatch):
+    def interrupted(*a, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(batch, '_sheet_run', interrupted)
+    rc, bd = _go(stub, 'app,mode\nfilmed,ok\n', record=True)
+    assert rc == 130
+    assert os.path.isfile(os.path.join(bd, 'batch_done'))
+    assert os.path.isfile(os.path.join(bd, 'recorder_done'))
+
+
+def test_a_recorder_that_dies_does_not_hold_up_the_batch(stub, tmp_path):
+    bd = str(tmp_path / 'b')
+    os.makedirs(bd)
+    dead = tmp_path / 'dead.py'
+    dead.write_text('raise SystemExit(1)\n')
+    lines = []
+    proc = batch.start_recorder(str(dead), bd, log=lines.append, wait_s=30)
+    assert proc.poll() is not None and 'not recording' in lines[-1]
+    batch.stop_recorder(proc, bd, log=lines.append, wait_s=30)
+    assert os.path.isfile(os.path.join(bd, 'batch_done')) and 'did not finish' in lines[-1]
+
+
+# --------------------------------------------------------------------------- #
 # run_cosim's side
 # --------------------------------------------------------------------------- #
 def test_run_cosim_takes_the_batch_options():
@@ -415,7 +504,9 @@ def test_run_cosim_takes_the_batch_options():
     a = p.parse_args(['--sumo-gui', '--batch'])
     assert a.batch == '' and a.on_fail is None and not a.yes
     a = p.parse_args(['--batch', 'day1.xlsx', '--on-fail', 'retry', '--yes'])
-    assert (a.batch, a.on_fail, a.yes) == ('day1.xlsx', 'retry', True)
+    assert (a.batch, a.on_fail, a.yes, a.record) == ('day1.xlsx', 'retry', True, False)
+    a = p.parse_args(['--sumo-gui', '--batch', '--record'])
+    assert a.batch == '' and a.record
 
 
 def test_the_rest_of_the_command_line_goes_to_every_run():
@@ -425,6 +516,8 @@ def test_the_rest_of_the_command_line_goes_to_every_run():
     assert batch.strip_options(argv, p, batch.SHEET_OWNED) == [
         '--sumo-gui', '--slot', '2', '--carla-headless']
     assert batch.strip_options(['--batch', '--slot', '1'], p, batch.SHEET_OWNED) == ['--slot', '1']
+    assert batch.strip_options(['--batch', '--record', '--slot', '1'], p,
+                               batch.SHEET_OWNED) == ['--slot', '1']
 
 
 def test_apps_json_batch_columns_are_read():
@@ -432,3 +525,8 @@ def test_apps_json_batch_columns_are_read():
         'egoDepart': '--egoDepart', 'bad': 'noDash', 'n': 3}}})
     assert app['batch'] == {'columns': {'egoDepart': '--egoDepart'}}
     assert app_catalog._normalize_app({'id': 'b'})['batch'] == {'columns': {}}
+    app = app_catalog._normalize_app({'id': 'c', 'batch': {'columns': {}, 'recorder': {
+        'script': 'recording\\rec.py', 'run_args': ' --recordViews '}}})
+    assert app['batch']['recorder'] == {'script': 'recording/rec.py', 'run_args': '--recordViews'}
+    assert 'recorder' not in app_catalog._normalize_app(
+        {'id': 'd', 'batch': {'columns': {}, 'recorder': 'rec.py'}})['batch']

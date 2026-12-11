@@ -49,7 +49,11 @@ Schema (schema: 1)
         "-quality-level": "Low"         #   run_cosim launches. null drops one it
       },                                #   passes; "" passes a bare -option.
       "batch": {                        # optional: run_cosim --batch sheet columns
-        "columns": {"egoDepart": "--egoDepart"}   # that become this app's flags
+        "columns": {"egoDepart": "--egoDepart"},  # that become this app's flags, and
+        "recorder": {                   #   the script --batch --record starts beside
+          "script": "recording/rec.py", #   the batch (app folder), with run_args
+          "run_args": "--recordViews"   #   added to every run's app args
+        }
       }
     }
   ]
@@ -359,7 +363,8 @@ def _normalize_config(raw, app_id):
 
 
 def _normalize_batch(raw, app_id):
-    """The app's `batch` block -> {"columns": {sheet column: app flag}} (fixs.batch sheets)."""
+    """The app's `batch` block -> {"columns": {sheet column: app flag}}, plus "recorder":
+    {"script", "run_args"} when it declares one (fixs.batch sheets, run_cosim --batch --record)."""
     if raw is None:
         return {"columns": {}}
     columns = raw.get("columns") if isinstance(raw, dict) else None
@@ -368,12 +373,23 @@ def _normalize_batch(raw, app_id):
         return {"columns": {}}
     clean = {}
     for column, flag in columns.items():
-        if isinstance(column, str) and column.strip() and isinstance(flag, str)                 and flag.strip().startswith("-"):
+        if (isinstance(column, str) and column.strip() and isinstance(flag, str)
+                and flag.strip().startswith("-")):
             clean[column.strip()] = flag.strip()
         else:
             _warn(f"app '{app_id}': batch column '{column}' -> {flag!r} is not a "
                   f"column name and a -flag; ignoring it.")
-    return {"columns": clean}
+    out = {"columns": clean}
+    rec = raw.get("recorder")
+    if rec is not None:
+        if (isinstance(rec, dict) and isinstance(rec.get("script"), str) and rec["script"].strip()
+                and isinstance(rec.get("run_args", ""), str)):
+            out["recorder"] = {"script": rec["script"].strip().replace("\\", "/"),
+                               "run_args": rec.get("run_args", "").strip()}
+        else:
+            _warn(f"app '{app_id}': batch recorder needs a 'script' (and 'run_args' text); "
+                  f"ignoring it.")
+    return out
 
 
 def _normalize_app(raw):

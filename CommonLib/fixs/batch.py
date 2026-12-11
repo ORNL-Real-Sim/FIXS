@@ -41,8 +41,18 @@ passes the bare flag; n/no/false leaves it out.
 Each batch writes ``RealSim_tmp/batches/<YYYYMMDD_HHMMSS>_<sheet>/``: runs.xlsx (the
 input), results.xlsx, batch.log, batch_status.json, and one folder per run holding
 console.log, run_record.json, fixs/ (the FIXS run dir), app/ and dyno/.
+
+``run_cosim --batch --record`` films the whole batch as one video, with the recorder
+the app declares in apps.json, ``"batch": {"recorder": {"script":
+"recording/rec.py", "run_args": "--recordViews"}}``. Its ``run_args`` go into every
+run's app args. Once batch_status.json exists, FIXS starts ``<script> --batch-dir
+<batch> --pid <this process> --console-title <its console's title>`` beside the batch
+and waits for it to write ``recorder_started`` (or ``recorder_done``) in the batch
+folder before the first run. After the last run, or a failure or Ctrl+C, it writes
+``batch_done`` there and waits for ``recorder_done``.
 """
 import argparse
+import contextlib
 import csv
 import datetime
 import itertools
@@ -330,9 +340,13 @@ STATUS_FILE = 'batch_status.json'
 RESULTS_FILE = 'results.xlsx'
 RECORD_FILE = 'run_record.json'
 #: run_cosim options a sheet run sets itself; the rest of the command line goes to every run.
-SHEET_OWNED = ('batch', 'on_fail', 'yes', 'app', 'no_app', 'map', 'config', 'app_args',
-               'run_info', 'profile', 'fresh', 'log', 'log_file', 'no_quickedit',
+SHEET_OWNED = ('batch', 'on_fail', 'yes', 'record', 'app', 'no_app', 'map', 'config',
+               'app_args', 'run_info', 'profile', 'fresh', 'log', 'log_file', 'no_quickedit',
                'no_update_check')
+#: Files in the batch folder between FIXS and the batch recorder (see the module doc).
+BATCH_DONE, RECORDER_STARTED, RECORDER_DONE = 'batch_done', 'recorder_started', 'recorder_done'
+#: Seconds to wait for the recorder to start recording, and to finish after batch_done.
+RECORDER_START_S, RECORDER_STOP_S = 90, 120
 _YES = ('y', 'yes', 'true', '1', 'x')
 _NO = ('n', 'no', 'false', '0')
 _FLAG_ON = ('y', 'yes', 'true')
@@ -555,12 +569,14 @@ def _dyno_ip(yaml_path):
 
 
 def plan(runs, header, *, apps, root, app=None, map=None, config=None, app_args=None,
-         forwarded=()):
+         forwarded=(), record=False):
     """Each run resolved to its run_cosim argv: (planned, problems).
 
     `app`, `map` and `config` stand in for a blank cell; `app_args` comes before every
-    run's mapped flags and `forwarded` (run_cosim options) after its own."""
-    find = _carla_module('app_catalog').find_app
+    run's mapped flags and `forwarded` (run_cosim options) after its own. With `record`,
+    each run gets its app's batch recorder (p['recorder']) and that recorder's run_args."""
+    catalog = _carla_module('app_catalog')
+    find = catalog.find_app
     std = _standard(header)
     own = set(std.values())
     planned, problems = [], []
@@ -593,6 +609,20 @@ def plan(runs, header, *, apps, root, app=None, map=None, config=None, app_args=
             if not value or value.lower() in _FLAG_OFF:
                 continue
             flags += [flag] if value.lower() in _FLAG_ON else [flag, _quote(value)]
+        recorder = None
+        if record and entry is not None:
+            declared = ((entry.get('batch') or {}).get('recorder')) or {}
+            if not declared:
+                problems.append('%s: app %s declares no batch recorder, so --record cannot film '
+                                'the batch (apps.json "batch": {"recorder": {"script": ...}})'
+                                % (where, appId))
+            else:
+                recorder = os.path.join(catalog.app_dir(entry, root),
+                                        *declared['script'].split('/'))
+                if not os.path.isfile(recorder):
+                    problems.append('%s: batch recorder %s not found' % (where, recorder))
+                if declared.get('run_args'):
+                    flags.append(declared['run_args'])
         mapName = v.get(std.get('map'), '') or map or ((entry or {}).get('maps') or [''])[0]
         cell = v.get(std.get('config'), '') or config or ''
         if not cell and entry and entry.get('configs'):
@@ -618,7 +648,8 @@ def plan(runs, header, *, apps, root, app=None, map=None, config=None, app_args=
         except BatchError as exc:
             problems.append('%s: run_cosim would refuse it: %s' % (where, exc))
         planned.append(dict(r, app=appId, map=mapName, config=cfgArg, yaml=yamlRead,
-                            dyno_ip=dynoIp, app_args=allArgs, labels=labels, argv=argv))
+                            dyno_ip=dynoIp, app_args=allArgs, labels=labels, argv=argv,
+                            recorder=recorder))
     return planned, problems
 
 
@@ -635,6 +666,9 @@ def show_plan(planned, sheet, forwarded, out=print):
     out('[batch] %d run%s' % (len(planned), '' if len(planned) == 1 else 's'))
     if forwarded:
         out('[batch] every run also gets: %s' % subprocess.list2cmdline(list(forwarded)))
+    recorders = sorted({p['recorder'] for p in planned if p.get('recorder')})
+    if recorders:
+        out('[batch] recording: one OBS video of the whole batch, by %s' % ', '.join(recorders))
 
 
 def batches_root(root):
@@ -825,10 +859,89 @@ def write_results(batchDir, header, planned, statuses, log=print):
             pass
 
 
+def _detached(cmd, cwd, env, out):
+    """Popen `cmd` outside this console and, where allowed, this process's job, so neither
+    a Ctrl+C here nor a killed batch takes it down before it has stopped."""
+    kw = dict(cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+    if platform.system() != 'Windows':
+        return subprocess.Popen(cmd, start_new_session=True, **kw)
+    flags = 0x00000200 | 0x08000000                 # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    try:
+        return subprocess.Popen(cmd, creationflags=flags | 0x01000000, **kw)  # BREAKAWAY_FROM_JOB
+    except OSError:
+        return subprocess.Popen(cmd, creationflags=flags, **kw)
+
+
+def _wait_for(batchDir, names, proc, timeout_s):
+    """The first of `names` to appear in batchDir, or None once `proc` exits or time is up."""
+    end = time.time() + timeout_s
+    while True:
+        for n in names:
+            if os.path.exists(os.path.join(batchDir, n)):
+                return n
+        if proc.poll() is not None or time.time() >= end:
+            return None
+        time.sleep(0.5)
+
+
+def start_recorder(script, batchDir, *, python=None, env=None, log=print,
+                   wait_s=RECORDER_START_S):
+    """Start the app's batch recorder beside this batch; return its Popen once it records,
+    gives up, or `wait_s` passes."""
+    for n in (BATCH_DONE, RECORDER_STARTED, RECORDER_DONE):
+        try:
+            os.remove(os.path.join(batchDir, n))        # an earlier attempt's, on a resume
+        except OSError:
+            pass
+    title = 'FIXS batch [%s]' % os.path.basename(batchDir)
+    if platform.system() == 'Windows':
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleTitleW(title)
+        except (AttributeError, OSError):
+            pass
+    cmd = [python or sys.executable, script, '--batch-dir', batchDir, '--pid', str(os.getpid()),
+           '--console-title', title]
+    log('[batch] recording: %s' % subprocess.list2cmdline(cmd))
+    with open(os.path.join(batchDir, 'recorder.log'), 'a', encoding='utf-8') as out:
+        proc = _detached(cmd, os.path.dirname(script), env, out)
+    if _wait_for(batchDir, (RECORDER_STARTED, RECORDER_DONE), proc, wait_s) == RECORDER_STARTED:
+        log('[batch] recording started')
+    else:
+        log('[batch] the recorder is not recording (see recorder.log); the batch goes on '
+            'without a video')
+    return proc
+
+
+@contextlib.contextmanager
+def recording(script, batchDir, *, python=None, env=None, log=print):
+    """With a recorder `script`, the batch recorder around the body: started before it,
+    told the batch is done after it, however it ends."""
+    if not script:
+        yield
+        return
+    proc = start_recorder(script, batchDir, python=python, env=env, log=log)
+    try:
+        yield
+    finally:
+        stop_recorder(proc, batchDir, log=log)
+
+
+def stop_recorder(proc, batchDir, *, log=print, wait_s=RECORDER_STOP_S):
+    """Write batch_done and wait for the recorder to write recorder_done."""
+    open(os.path.join(batchDir, BATCH_DONE), 'a').close()
+    if _wait_for(batchDir, (RECORDER_DONE,), proc, wait_s):
+        log('[batch] recording finished; the video is in %s' % batchDir)
+    else:
+        log('[batch] the recorder did not finish within %d s; see %s'
+            % (wait_s, os.path.join(batchDir, 'recorder.log')))
+
+
 def run_sheet(planned, batchDir, header, *, on_fail='next', done=(), python=None, cwd=None,
-              env=None, timeout_s=RUN_WALL_TIMEOUT_S, slot=None, log=print):
+              env=None, timeout_s=RUN_WALL_TIMEOUT_S, slot=None, recorder=None, log=print):
     """Run every planned run not in `done`, keeping batch_status.json and results.xlsx
-    current. A rig fault stops the batch whatever `on_fail` says. Returns the results."""
+    current. A rig fault stops the batch whatever `on_fail` says. With `recorder` (a
+    script), one recording of the whole batch (module doc). Returns the results."""
     if on_fail not in ON_FAIL:
         raise BatchError('on_fail is one of %s, not %r' % ('/'.join(ON_FAIL), on_fail))
     cwd = cwd or _app_root()
@@ -849,42 +962,44 @@ def run_sheet(planned, batchDir, header, *, on_fail='next', done=(), python=None
         write_results(batchDir, header, planned, [r['status'] for r in status['results']], log)
 
     save()
-    i = 0
-    try:
-        for i, p in enumerate(planned, 1):
-            if status['results'][i - 1]['status'] == 'ok':
-                continue
-            tries = 2 if on_fail == 'retry' else 1
-            for attempt in range(1, tries + 1):
-                status['results'][i - 1]['status'] = 'running'
-                outcome = _sheet_run(p, i, total, batchDir, attempt, commit, slot, python,
-                                     cwd, baseEnv, timeout_s, log,
-                                     lambda stage, i=i, p=p: save(run=i, name=p['name'],
-                                                                  stage=stage))
-                status['results'][i - 1]['status'] = outcome
-                save(stage='done' if outcome == 'ok' else 'failed')
-                if outcome in ('ok', 'rig_fault') or attempt == tries:
+    with recording(recorder, batchDir, python=python, env=baseEnv, log=log):
+        i = 0
+        try:
+            for i, p in enumerate(planned, 1):
+                if status['results'][i - 1]['status'] == 'ok':
+                    continue
+                tries = 2 if on_fail == 'retry' else 1
+                for attempt in range(1, tries + 1):
+                    status['results'][i - 1]['status'] = 'running'
+                    outcome = _sheet_run(p, i, total, batchDir, attempt, commit, slot, python,
+                                         cwd, baseEnv, timeout_s, log,
+                                         lambda stage, i=i, p=p: save(run=i, name=p['name'],
+                                                                      stage=stage))
+                    status['results'][i - 1]['status'] = outcome
+                    save(stage='done' if outcome == 'ok' else 'failed')
+                    if outcome in ('ok', 'rig_fault') or attempt == tries:
+                        break
+                    log('[batch] %s: %s; retrying it once' % (p['name'], outcome))
+                results()
+                if outcome == 'rig_fault':
+                    log('[batch] %s ended on a rig fault: stopping the batch' % p['name'])
                     break
-                log('[batch] %s: %s; retrying it once' % (p['name'], outcome))
+                if outcome != 'ok' and on_fail == 'stop':
+                    log('[batch] %s: %s; stopping the batch (on-fail stop)'
+                        % (p['name'], outcome))
+                    break
+        except KeyboardInterrupt:
+            if i:
+                status['results'][i - 1]['status'] = 'interrupted'
+            save(stage='failed')
             results()
-            if outcome == 'rig_fault':
-                log('[batch] %s ended on a rig fault: stopping the batch' % p['name'])
-                break
-            if outcome != 'ok' and on_fail == 'stop':
-                log('[batch] %s: %s; stopping the batch (on-fail stop)' % (p['name'], outcome))
-                break
-    except KeyboardInterrupt:
-        if i:
-            status['results'][i - 1]['status'] = 'interrupted'
-        save(stage='failed')
+            raise
+        states = [r['status'] for r in status['results']]
+        save(stage='done' if all(s == 'ok' for s in states) else 'failed')
         results()
-        raise
-    states = [r['status'] for r in status['results']]
-    save(stage='done' if all(s == 'ok' for s in states) else 'failed')
-    results()
-    log('[batch] %d of %d ok; results in %s'
-        % (states.count('ok'), total, os.path.join(batchDir, RESULTS_FILE)))
-    return status['results']
+        log('[batch] %d of %d ok; results in %s'
+            % (states.count('ok'), total, os.path.join(batchDir, RESULTS_FILE)))
+        return status['results']
 
 
 def _sheet_run(p, i, total, batchDir, attempt, commit, slot, python, cwd, baseEnv,
@@ -970,10 +1085,12 @@ def _input(prompt):
         return ''
 
 
-def sheet_main(sheet=None, *, on_fail=None, yes=False, app=None, map=None, config=None,
-               app_args=None, forwarded=(), root=None, apps=None, interactive=None,
-               ask=None, python=None, timeout_s=RUN_WALL_TIMEOUT_S, out=print):
-    """run_cosim --batch: pick a sheet, show the plan, ask, then run it. An exit code."""
+def sheet_main(sheet=None, *, on_fail=None, yes=False, record=False, app=None, map=None,
+               config=None, app_args=None, forwarded=(), root=None, apps=None,
+               interactive=None, ask=None, python=None, timeout_s=RUN_WALL_TIMEOUT_S,
+               out=print):
+    """run_cosim --batch: pick a sheet, show the plan, ask, then run it. An exit code.
+    With `record`, one video of the whole batch (module doc)."""
     root = root or _app_root()
     ask = ask or _input
     interactive = sys.stdin.isatty() if interactive is None else interactive
@@ -1010,7 +1127,12 @@ def sheet_main(sheet=None, *, on_fail=None, yes=False, app=None, map=None, confi
     if apps is None:
         apps = _carla_module('app_catalog').load_catalog(root)
     planned, problems = plan(runs, header, apps=apps, root=root, app=app, map=map,
-                             config=config, app_args=app_args, forwarded=forwarded)
+                             config=config, app_args=app_args, forwarded=forwarded,
+                             record=record)
+    recorders = {p['recorder'] for p in planned if p.get('recorder')}
+    if len(recorders) > 1:
+        problems.append("the rows' apps have different batch recorders, and one video needs "
+                        "one: record one app's rows at a time")
     show_plan(planned, path, forwarded, out)
     if problems:
         for line in problems:
@@ -1053,7 +1175,7 @@ def sheet_main(sheet=None, *, on_fail=None, yes=False, app=None, map=None, confi
         res = run_sheet(planned, batchDir, header, on_fail=on_fail,
                         done=resume['done'] if resume else (), python=python, cwd=root,
                         timeout_s=timeout_s, slot=_option_value(list(forwarded), '--slot'),
-                        log=log)
+                        recorder=recorders.pop() if recorders else None, log=log)
     except KeyboardInterrupt:
         log('[batch] interrupted; run it again to resume.')
         return 130

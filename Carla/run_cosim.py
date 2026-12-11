@@ -4676,6 +4676,9 @@ def build_parser():
     ap.add_argument("--yes", action="store_true",
                     help="with --batch: answer its questions with the defaults (resume an "
                          "unfinished batch of the sheet, start), for a script")
+    ap.add_argument("--record", action="store_true",
+                    help="with --batch: one OBS video of the whole batch, by the recorder the "
+                         "app declares in apps.json (\"batch\": {\"recorder\": ...})")
     return ap
 
 
@@ -4692,8 +4695,8 @@ def _run_batch(args):
     parser = build_parser()
     batch.use_parser(parser)
     return batch.sheet_main(
-        args.batch, on_fail=args.on_fail, yes=args.yes, app=args.app, map=args.map,
-        config=args.config, app_args=os.environ.get("COSIM_APP_ARGS"),
+        args.batch, on_fail=args.on_fail, yes=args.yes, record=args.record, app=args.app,
+        map=args.map, config=args.config, app_args=os.environ.get("COSIM_APP_ARGS"),
         forwarded=batch.strip_options(sys.argv[1:], parser, batch.SHEET_OWNED),
         root=app_catalog.app_root(), apps=app_catalog.load_catalog(),
         interactive=_stdin_is_console())
@@ -4746,6 +4749,9 @@ def main():
         return run_registry.stop_run(args.stop, log=print)
     if args.batch is not None:
         return _run_batch(args)
+    if args.record:
+        sys.exit("[cosim] --record goes with --batch; a single run is recorded by its app "
+                 "(--app-args --record).")
 
     # --doctor and --version answer a question and stop. Neither touches a map, a
     # setup or a server, so they are safe to run at any time - including while a
