@@ -1456,6 +1456,24 @@ def test_carla_starts_with_distance_field_ao_off(tmp_path):
         assert cmd.count("-ExecCmds=r.DistanceFieldAO 0") == 1
 
 
+def test_carla_starts_without_sound(tmp_path):
+    """Both launch modes pass -nosound once; carla_args can repeat it or drop it."""
+    root = str(tmp_path / "carla")
+    _make_packaged(root)
+    packaged = run_cosim._carla_command({"mode": "packaged", "carla_root": root}, 2000, False)
+    carla_root, ue4_root, _, _ = _make_source(tmp_path)
+    source = run_cosim._carla_command(
+        {"mode": "source", "carla_root": carla_root, "ue4_root": ue4_root}, 2000, False)
+    for cmd in (packaged, source):
+        assert cmd.count("-nosound") == 1
+    cmd, _ = run_cosim.resolve_carla_args(source, {"id": "a", "carla_args": {"-NoSound": ""}},
+                                          "-nosound")
+    assert [c for c in cmd if c.lower() == "-nosound"] == ["-nosound"]
+    cmd, _ = run_cosim.resolve_carla_args(source, {"id": "a", "carla_args": {"-nosound": None}},
+                                          None)
+    assert "-nosound" not in cmd
+
+
 def test_carla_exec_cmds_are_replaced_not_doubled(tmp_path):
     """Unreal reads the first -ExecCmds only, so an app's or --carla-args' replaces the default."""
     root = str(tmp_path / "carla")
