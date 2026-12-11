@@ -633,11 +633,13 @@ moving car leaves a trail of dark dashes on the road behind it in any camera (#4
 only the first `-ExecCmds`, so to add your own console commands, repeat that one in the same
 option: `--carla-args "\"-ExecCmds=r.DistanceFieldAO 0, t.MaxFPS 20\""`.
 
-It also passes `-nosound`. CARLA plays no audio, and with an audio device the game thread
-waits on the audio thread whenever Windows removes that device, which a Remote Desktop
-disconnect does; CARLA stops ticking for the length of it. `{"-nosound": null}` in
-`carla_args` drops it. A server that exits before opening its RPC port (an Unreal crash
-during LoadMap) is relaunched once before the run gives up.
+It also passes `-nosound`: with an audio device, CARLA stops ticking while Windows removes
+that device, which a Remote Desktop disconnect does. `{"-nosound": null}` in `carla_args`
+drops it.
+
+A server that exits before opening its RPC port (for example an Unreal crash during
+LoadMap) is launched once more. A second such exit, or a server that has not opened the
+port after 180 s, stops the run.
 
 `--start` is passed explicitly as `true`/`false` rather than omitted, because omitting
 it does not turn it off &mdash; a cfg declaring `<start value="t"/>` (roosevelt's does)
