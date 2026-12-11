@@ -591,6 +591,89 @@ plot windows and records them into the run's folder. Windows only.
   and not in `Program Files`.
 - A run that cannot record says so in its console: `*** THIS RUN IS NOT RECORDED ... ***`.
 
+A batch is recorded as one video with `--batch --record` (next section).
+
+### Batch runs from a run sheet
+
+A run sheet is a spreadsheet (`.xlsx` or `.csv`) with one co-sim per row.
+`run_cosim --batch SHEET` runs its rows one after another, unattended:
+
+```
+run_cosim.bat --batch my_sweep.xlsx
+run_cosim.bat --batch my_sweep.xlsx --yes --on-fail retry    # from a script: no questions
+```
+
+SHEET is a path, or a file name in the application repo's `batches/` folder; with no
+SHEET you pick one from that folder. FIXS then:
+
+1. prints the plan (each run's name, yaml, dyno IP and app args) and stops here if the
+   run sheet has a mistake;
+2. offers to resume the last batch of this run sheet, if it did not finish;
+3. asks what to do when a run fails, then asks before the first run;
+4. runs the rows and writes everything to the batch folder (below).
+
+- `--on-fail next|retry|stop`: after a failed run, go on to the next row, retry it once,
+  or stop the batch. Asked when not given; `next` with `--yes`. A rig fault always stops
+  the batch.
+- `--yes`: resume and start without asking. Required when no one is at the keyboard.
+- Any other option goes to every run (e.g. `--quality-level Low`). `--app`, `--map` and
+  `--config` fill blank cells. Every run gets `--fresh`, so saved run setups are neither
+  read nor changed.
+- A run still going after 2 hours is stopped and marked `timeout`.
+- Ctrl+C stops the batch; run the same run sheet again to resume it.
+
+The run sheet has one heading row:
+
+| column | meaning |
+| --- | --- |
+| `enabled` | `n` skips the row |
+| `name` | the run's name; blank makes one from the columns that vary |
+| `app`, `map`, `config` | blank: the command line's value, else the app's map and first config |
+| `repeat` | run the row N times |
+| `notes` | text, copied to the results |
+| any other | an app flag when the app maps the column in `apps.json`, else a label copied to the results |
+
+An app maps run sheet columns to its own flags in its `apps.json` entry:
+
+```jsonc
+"batch": {"columns": {"depart": "--egoDepart", "mpr": "--penetrationRate"}}
+```
+
+A cell `29114, 29158` is one run per value, and several such cells in a row give every
+combination. In a mapped column, `y`/`yes`/`true` passes the bare flag and blank or
+`n`/`no`/`false` leaves it out. A heading written as a flag (`--egoDepart`) must be one
+the app maps.
+
+Each batch writes a batch folder, `RealSim_tmp/batches/<YYYYMMDD_HHMMSS>_<run sheet>/` in
+the application repo:
+
+- `runs.xlsx` (the run sheet as run), `batch.log`, `batch_status.json` (current run and stage);
+- `results.xlsx`, rewritten after every run: the run sheet's columns, `status`, `started`,
+  `duration_s`, the rig's START stamp (`start_date`, `start_hhmmss`) and the fields of the
+  run's `app/result.json`;
+- one folder per run: `console.log`, `run_record.json`, `fixs/` (the run's `FIXS_RUN_DIR`,
+  kept), `app/` and `dyno/`. A run tried again moves its earlier files into `attempt_<n>/`.
+
+Each run has `FIXS_BATCH_RUN` (`2/5`), `FIXS_BATCH_NAME` and `FIXS_BATCH_RUN_DIR` (its
+folder) in its environment.
+
+**`--batch --record`** films the whole batch as one OBS video, with the recorder the app
+declares:
+
+```jsonc
+"batch": {"columns": {...},
+          "recorder": {"script": "recording/batch_recorder.py",
+                       "run_args": "--recordViews"}}
+```
+
+`script` is a path in the app's folder; `run_args` are added to every run's app args.
+FIXS runs `python <script> --batch-dir <batch folder> --pid <batch pid> --console-title
+<title>` (output in `recorder.log`) and starts the first run once the recorder creates
+`recorder_started` in the batch folder; after 90 s without it the batch runs unrecorded.
+After the last run, a stop or Ctrl+C, FIXS creates `batch_done` and waits up to 120 s for
+`recorder_done`. Every app in the run sheet must declare the same recorder. Without `--batch`,
+run_cosim refuses `--record`; a single run is recorded by its app.
+
 ### Timestep & speed
 There is no shared timestep any more &mdash; there are **three** cadences, and only one
 of them is yours to choose:

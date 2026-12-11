@@ -975,9 +975,13 @@ def _slot_busy(found, k, keep_carla, with_carla, auto=False):
         bound = _udp_bound()
         for off in ("dyno", "reply"):
             port = base + port_slots.OFFSETS[off]
-            if bound.get(port):
-                return (f"UDP port {port} (this slot's dyno) is held by "
-                        f"{_holder(bound[port], owners)[0]}")
+            if not bound.get(port):
+                continue
+            holder, hit = _holder(bound[port], owners)
+            # A slot asked for by number may have its dyno already listening (one started by hand).
+            if off == "dyno" and not auto and hit is None:
+                continue
+            return f"UDP port {port} (this slot's dyno) is held by {holder}"
     if udp:
         bound = _udp_bound()
         if bound.get(udp["reply"]):
@@ -1090,9 +1094,19 @@ def _claim_slot(args, config_yaml):
     if _RUN is not None:
         _RUN.lease["slot"] = k
         _RUN.set_ports(**_lease_port_names(ports, udp))
-        os.environ["FIXS_RUN_DIR"] = _RUN.dir
+        os.environ["FIXS_RUN_DIR"] = _run_files_dir()
         os.environ["FIXS_RUN_ID"] = _RUN.id
     os.environ["FIXS_SLOT"] = str(k)
+
+
+def _run_files_dir():
+    """Where this run's files go: <batch run>/fixs/ under a sheet batch, else the run dir."""
+    batch_run = os.environ.get("FIXS_BATCH_RUN_DIR")
+    if batch_run:
+        d = os.path.join(batch_run, "fixs")
+        os.makedirs(d, exist_ok=True)
+        return d
+    return _RUN.dir
 
 
 RUN_RECORD = "fixs_run.json"
@@ -1108,7 +1122,7 @@ def _record_run(user_yaml, stack_yaml):
         return
     import hashlib
     try:
-        shutil.copyfile(stack_yaml, os.path.join(_RUN.dir, STACK_YAML_COPY))
+        shutil.copyfile(stack_yaml, os.path.join(_run_files_dir(), STACK_YAML_COPY))
         with open(stack_yaml, "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
         record = {"run": _RUN.id, "slot": _SLOT["k"], "host": socket.gethostname(),
@@ -1118,7 +1132,7 @@ def _record_run(user_yaml, stack_yaml):
                   "user_yaml": os.path.abspath(user_yaml) if user_yaml else None,
                   "stack_yaml": os.path.abspath(stack_yaml),
                   "stack_yaml_copy": STACK_YAML_COPY, "stack_yaml_sha256": digest}
-        run_registry._write_json_atomic(os.path.join(_RUN.dir, RUN_RECORD), record)
+        run_registry._write_json_atomic(os.path.join(_run_files_dir(), RUN_RECORD), record)
         if _RUN_INFO:
             run_registry._write_json_atomic(_RUN_INFO, record)
     except OSError as exc:
@@ -1139,7 +1153,7 @@ def _slot_yaml(config_yaml):
     if not k or not config_yaml or not os.path.isfile(config_yaml):
         return config_yaml
     run_id = _RUN.id if _RUN is not None else f"slot{k}"
-    where = _RUN.dir if _RUN is not None else os.path.join(
+    where = _run_files_dir() if _RUN is not None else os.path.join(
         app_catalog.app_root(), "RealSim_tmp", f"slot{k}_{os.getpid()}")
     dst = os.path.join(where, os.path.basename(config_yaml))
     try:
@@ -4649,7 +4663,43 @@ def build_parser():
     ap.add_argument("--run-info", default=None, metavar="FILE",
                     help="also write this run's record (run id, port slot, ports, yaml) to "
                          "FILE; the run dir holding fixs_run.json is removed when the run ends")
+    ap.add_argument("--batch", nargs="?", const="", default=None, metavar="SHEET",
+                    help="run every row of a run sheet (.xlsx or .csv), one co-sim after "
+                         "another; with no SHEET, pick one from the application repo's "
+                         "batches/ folder. Shows the plan and asks before the first run; "
+                         "other options given here apply to every run. See "
+                         "Carla/README.md, 'Batch runs from a run sheet'")
+    ap.add_argument("--on-fail", choices=["next", "retry", "stop"], default=None,
+                    help="with --batch: after a failed run go on to the next row, retry it "
+                         "once first, or stop the batch (default: asked; 'next' with --yes). "
+                         "A rig fault always stops the batch")
+    ap.add_argument("--yes", action="store_true",
+                    help="with --batch: answer its questions with the defaults (resume an "
+                         "unfinished batch of this run sheet, start), for a script")
+    ap.add_argument("--record", action="store_true",
+                    help="with --batch: one OBS video of the whole batch, by the recorder the "
+                         "app declares in apps.json (\"batch\": {\"recorder\": ...})")
     return ap
+
+
+def _run_batch(args):
+    """run_cosim --batch: the runs a sheet lists, one after another (CommonLib/fixs/batch.py)."""
+    cfg = env.load_config()
+    if cfg is not None:
+        env.reexec_under_configured(__file__, cfg, tag="cosim")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "fixs_batch", os.path.join(FIXS_ROOT, "CommonLib", "fixs", "batch.py"))
+    batch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(batch)
+    parser = build_parser()
+    batch.use_parser(parser)
+    return batch.sheet_main(
+        args.batch, on_fail=args.on_fail, yes=args.yes, record=args.record, app=args.app,
+        map=args.map, config=args.config, app_args=os.environ.get("COSIM_APP_ARGS"),
+        forwarded=batch.strip_options(sys.argv[1:], parser, batch.SHEET_OWNED),
+        root=app_catalog.app_root(), apps=app_catalog.load_catalog(),
+        interactive=_stdin_is_console())
 
 
 def main():
@@ -4697,6 +4747,11 @@ def main():
         return run_list()
     if args.stop:
         return run_registry.stop_run(args.stop, log=print)
+    if args.batch is not None:
+        return _run_batch(args)
+    if args.record:
+        sys.exit("[cosim] --record goes with --batch; a single run is recorded by its app "
+                 "(--app-args --record).")
 
     # --doctor and --version answer a question and stop. Neither touches a map, a
     # setup or a server, so they are safe to run at any time - including while a
