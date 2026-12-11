@@ -437,7 +437,8 @@ On slot k >= 1, relative `DataLogSetup.DataLogPath` and `ViewSetup` `Record` pat
 run id as their last folder. Every run (slot 0 included) writes `fixs_run.json` (slot,
 ports, the yaml the stack read and its sha256) and `stack_config.yaml` (a copy of that
 yaml) into its run dir, `FIXS_RUN_DIR`, for the application to keep with its results.
-`run_cosim --list` shows each run's slot and ports.
+Under `run_cosim --batch` that dir is the run's `fixs/` folder in the batch folder, and is
+kept. `run_cosim --list` shows each run's slot and ports.
 
 ## Vehicle Message Field Specifications
 

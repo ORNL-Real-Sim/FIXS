@@ -2,10 +2,9 @@
 
     from fixs import batch
 
-    base = batch.Run(app='mlk_eco_driving', map='mlk_uturn',
-                     config='MLK_Sumo_Scenario/config_Sumo_Carla_ecoDriving_L2_dynosim_udp.yaml')
-    runs = [base.replace(app_args='--egoDepart 29400 --runTag e29400'),
-            base.replace(app_args='--egoDepart 28800 --runTag e28800')]
+    base = batch.Run(app='my_app', map='my_map', config='scenarios/config.yaml')
+    runs = [base.replace(app_args='--egoDepart 29400'),
+            base.replace(app_args='--egoDepart 28800')]
     results = batch.run(runs)
 
 A Run's keywords are run_cosim's own options, dashes as underscores: True is a bare
@@ -19,37 +18,17 @@ From a shell, with the same keywords in yaml::
 
     python FIXS/CommonLib/fixs/batch.py runs.yaml
 
-    base: {app: mlk_eco_driving, map: mlk_uturn, config: MLK_Sumo_Scenario/....yaml}
+    base: {app: my_app, map: my_map, config: scenarios/config.yaml}
     runs:
       - {name: e29400, app_args: --egoDepart 29400}
       - {name: e28800, app_args: --egoDepart 28800}
 
 Run sheets (``run_cosim --batch [sheet]``)
 ------------------------------------------
-A .xlsx or .csv with one heading row. FIXS reads ``enabled``, ``name``, ``app``,
-``map``, ``config``, ``repeat`` and ``notes`` itself. Any other column is mapped to
-an app flag by the app's apps.json entry, ``"batch": {"columns": {"egoDepart":
-"--egoDepart"}}``, and handed to the app in ``--app-args``; a column with no mapping
-is a label, carried into results.xlsx. A heading written as a flag (``--egoDepart``)
-must be one the app maps.
-
-A cell ``29114, 29158`` is one run per value, and several such cells in a row give
-every combination. ``enabled = n`` skips a row and ``repeat = N`` runs it N times.
-A blank ``name`` is made from the columns that vary. A mapped cell of y/yes/true
-passes the bare flag; n/no/false leaves it out.
-
-Each batch writes ``RealSim_tmp/batches/<YYYYMMDD_HHMMSS>_<sheet>/``: runs.xlsx (the
-input), results.xlsx, batch.log, batch_status.json, and one folder per run holding
-console.log, run_record.json, fixs/ (the FIXS run dir), app/ and dyno/.
-
-``run_cosim --batch --record`` films the whole batch as one video, with the recorder
-the app declares in apps.json, ``"batch": {"recorder": {"script":
-"recording/rec.py", "run_args": "--recordViews"}}``. Its ``run_args`` go into every
-run's app args. Once batch_status.json exists, FIXS starts ``<script> --batch-dir
-<batch> --pid <this process> --console-title <its console's title>`` beside the batch
-and waits for it to write ``recorder_started`` (or ``recorder_done``) in the batch
-folder before the first run. After the last run, or a failure or Ctrl+C, it writes
-``batch_done`` there and waits for ``recorder_done``.
+``sheet_main`` is the command: ``read_sheet`` -> ``expand`` -> ``plan`` -> ``run_sheet``.
+The run sheet's columns, the batch folder and ``--record`` (the recorder's arguments and the
+``recorder_started`` / ``batch_done`` / ``recorder_done`` files) are described in
+FIXS/Carla/README.md, "Batch runs from a run sheet".
 """
 import argparse
 import contextlib
@@ -343,7 +322,7 @@ RECORD_FILE = 'run_record.json'
 SHEET_OWNED = ('batch', 'on_fail', 'yes', 'record', 'app', 'no_app', 'map', 'config',
                'app_args', 'run_info', 'profile', 'fresh', 'log', 'log_file', 'no_quickedit',
                'no_update_check')
-#: Files in the batch folder between FIXS and the batch recorder (see the module doc).
+#: Files in the batch folder between FIXS and the batch recorder (Carla/README.md).
 BATCH_DONE, RECORDER_STARTED, RECORDER_DONE = 'batch_done', 'recorder_started', 'recorder_done'
 #: Seconds to wait for the recorder to start recording, and to finish after batch_done.
 RECORDER_START_S, RECORDER_STOP_S = 90, 120
@@ -941,7 +920,7 @@ def run_sheet(planned, batchDir, header, *, on_fail='next', done=(), python=None
               env=None, timeout_s=RUN_WALL_TIMEOUT_S, slot=None, recorder=None, log=print):
     """Run every planned run not in `done`, keeping batch_status.json and results.xlsx
     current. A rig fault stops the batch whatever `on_fail` says. With `recorder` (a
-    script), one recording of the whole batch (module doc). Returns the results."""
+    script), one recording of the whole batch. Returns the results."""
     if on_fail not in ON_FAIL:
         raise BatchError('on_fail is one of %s, not %r' % ('/'.join(ON_FAIL), on_fail))
     cwd = cwd or _app_root()
@@ -1090,7 +1069,7 @@ def sheet_main(sheet=None, *, on_fail=None, yes=False, record=False, app=None, m
                interactive=None, ask=None, python=None, timeout_s=RUN_WALL_TIMEOUT_S,
                out=print):
     """run_cosim --batch: pick a sheet, show the plan, ask, then run it. An exit code.
-    With `record`, one video of the whole batch (module doc)."""
+    With `record`, one video of the whole batch."""
     root = root or _app_root()
     ask = ask or _input
     interactive = sys.stdin.isatty() if interactive is None else interactive

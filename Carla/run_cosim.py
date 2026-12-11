@@ -4665,17 +4665,17 @@ def build_parser():
                          "FILE; the run dir holding fixs_run.json is removed when the run ends")
     ap.add_argument("--batch", nargs="?", const="", default=None, metavar="SHEET",
                     help="run every row of a run sheet (.xlsx or .csv), one co-sim after "
-                         "another; with no SHEET, pick one from batches/ beside "
-                         "run_cosim.bat. Shows the plan and asks before the first run; "
+                         "another; with no SHEET, pick one from the application repo's "
+                         "batches/ folder. Shows the plan and asks before the first run; "
                          "other options given here apply to every run. See "
-                         "CommonLib/fixs/batch.py for the columns")
+                         "Carla/README.md, 'Batch runs from a run sheet'")
     ap.add_argument("--on-fail", choices=["next", "retry", "stop"], default=None,
                     help="with --batch: after a failed run go on to the next row, retry it "
                          "once first, or stop the batch (default: asked; 'next' with --yes). "
                          "A rig fault always stops the batch")
     ap.add_argument("--yes", action="store_true",
                     help="with --batch: answer its questions with the defaults (resume an "
-                         "unfinished batch of the sheet, start), for a script")
+                         "unfinished batch of this run sheet, start), for a script")
     ap.add_argument("--record", action="store_true",
                     help="with --batch: one OBS video of the whole batch, by the recorder the "
                          "app declares in apps.json (\"batch\": {\"recorder\": ...})")

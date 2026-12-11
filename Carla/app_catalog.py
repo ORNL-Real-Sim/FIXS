@@ -48,11 +48,11 @@ Schema (schema: 1)
       "carla_args": {                   # optional: options for the CARLA server
         "-quality-level": "Low"         #   run_cosim launches. null drops one it
       },                                #   passes; "" passes a bare -option.
-      "batch": {                        # optional: run_cosim --batch sheet columns
-        "columns": {"egoDepart": "--egoDepart"},  # that become this app's flags, and
-        "recorder": {                   #   the script --batch --record starts beside
-          "script": "recording/rec.py", #   the batch (app folder), with run_args
-          "run_args": "--recordViews"   #   added to every run's app args
+      "batch": {                        # optional, for run_cosim --batch:
+        "columns": {"egoDepart": "--egoDepart"},  # sheet column -> this app's flag
+        "recorder": {                   # --batch --record: the script that films the
+          "script": "recording/rec.py", #   batch (a path in the app folder), and
+          "run_args": "--recordViews"   #   what it adds to every run's app args
         }
       }
     }
