@@ -1847,6 +1847,12 @@ CARLA_CONTRACT = ("-carla-rpc-port", "-game")
 # Console commands run at startup; an app or --carla-args giving its own -ExecCmds replaces these.
 CARLA_EXEC_CMDS = "-ExecCmds=r.DistanceFieldAO 0"
 
+# No audio device: a Remote Desktop disconnect removes it and stalls the game thread.
+CARLA_NO_AUDIO = "-nosound"
+
+# Launches allowed when the server dies before opening its port (Unreal crashes in LoadMap).
+CARLA_START_ATTEMPTS = 2
+
 
 def parse_carla_args(text):
     """'-quality-level=Low -RenderOffScreen' -> {'-quality-level': 'Low', '-RenderOffScreen': ''}."""
@@ -1905,6 +1911,7 @@ def _carla_command(cfg, port, render_offscreen, quality_level=None, level=None):
         cmd += ["-game", f"-carla-rpc-port={port}", *env.EDITOR_LAUNCH_FLAGS]
     if quality_level:
         cmd.append(f"-quality-level={quality_level}")  # Low is much cheaper to render
+    cmd.append(CARLA_NO_AUDIO)
     # Distance-field AO's frame history leaves dark copies of a moving car on the road (#480).
     cmd.append(CARLA_EXEC_CMDS)
     if render_offscreen:
@@ -1947,6 +1954,23 @@ def launch_carla(cfg, port=2000, render_offscreen=False, quality_level=None, lev
         # Outlives the caller: for a script that only boots CARLA for others to use.
         return subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     return _spawn("CARLA", cmd, new_session=platform.system() != "Windows")
+
+
+def start_carla(cfg, args, level, app, attempts=CARLA_START_ATTEMPTS):
+    """Launch CARLA and wait for its RPC port; relaunch a server that died first."""
+    for attempt in range(1, attempts + 1):
+        proc = launch_carla(cfg, args.carla_port, args.render_offscreen,
+                            args.quality_level, level, app=app, carla_args=args.carla_args)
+        if wait_for_port(args.carla_host, args.carla_port, proc=proc, cfg=cfg):
+            return proc
+        # A server still alive here timed out; only one that exited is worth relaunching.
+        timed_out = proc.poll() is None
+        kill_carla(proc)
+        if timed_out or attempt == attempts:
+            break
+        print(f"[cosim] relaunching CARLA (attempt {attempt + 1} of {attempts}).")
+    sys.exit("[cosim] CARLA never became reachable; not starting the "
+             "stack. See the lines above for why.")
 
 
 def report_traffic_lights(world, tls_manager, cfg, target_map):
@@ -2428,8 +2452,13 @@ def _kill_pid_tree(pid):
         pass
 
 
-def kill_carla(proc):
+def kill_carla(proc, wait=30.0):
     _kill_pid_tree(proc.pid)
+    # taskkill returns before the process is gone; the next launch must not overlap it.
+    try:
+        proc.wait(timeout=wait)
+    except subprocess.TimeoutExpired:
+        print(f"[CARLA] PID {proc.pid} still exiting after {wait:g}s; continuing.")
 
 
 def _net_from_sumocfg(sumocfg):
@@ -5698,13 +5727,7 @@ def main():
                              f"its holder cannot be identified; free it or pass "
                              f"--no-launch to use what is running.")
             _tell_peer(ctl_sock, "launch", "starting the CARLA server")
-            carla_proc = launch_carla(cfg, args.carla_port, args.render_offscreen,
-                                      args.quality_level, target_level,
-                                      app=app, carla_args=args.carla_args)
-            if not wait_for_port(args.carla_host, args.carla_port,
-                                 proc=carla_proc, cfg=cfg):
-                sys.exit("[cosim] CARLA never became reachable; not starting the "
-                         "stack. See the lines above for why.")
+            carla_proc = start_carla(cfg, args, target_level, app)
 
         # A remote CARLA with a peer listening: ask it to serve this map rather
         # than requiring someone to have started it by hand with the right one.
