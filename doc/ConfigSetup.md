@@ -53,7 +53,7 @@ Both are SUMO-only today; TrafficLayer does not own the VISSIM clock (the Driver
 DLL does), and a VISSIM config that sets either key is rejected at startup rather than
 silently ignored.
 
-> **Renamed in v0.9.0 (#86).** `SimulationMode` and `SimulationModeParameter` are gone —
+> **Renamed (#86).** `SimulationMode` and `SimulationModeParameter` are gone —
 > the "bitfield" never behaved like one (`5` was a duplicate of `4`, and `3`/`6`/`7`
 > silently meant `0`). `SimulationMode: 1` becomes `WarmUpUntilEgoEntry: true`,
 > `SimulationMode: 4` + `SimulationModeParameter: T` becomes `WarmUpTime: T`, and
