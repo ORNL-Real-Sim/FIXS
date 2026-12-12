@@ -67,6 +67,10 @@ SYNC = os.path.join(os.path.dirname(HERE), "standalone", "run_synchronization",
 PY_BRIDGE = os.path.join(HERE, "VirEnv", "mainVirCarla.py")
 #: Seconds the bridge gets to exit by itself after the rest of the stack finished cleanly.
 FRONT_GRACE_S = 20
+#: After fixs.finish(): seconds the front gets for its shutdown (the rig's STOP included),
+#: then the app gets to write its results, before the stack is stopped.
+FINISH_GRACE_S = 600
+FINISH_APP_GRACE_S = 60
 FIXS_ROOT = os.path.dirname(HERE)          # FIXS/Carla -> FIXS (the fetched bundle root)
 APP_ROOT = os.path.dirname(FIXS_ROOT)      # FIXS -> the app dir (holds initialize.{sh,ps1})
 
@@ -975,9 +979,13 @@ def _slot_busy(found, k, keep_carla, with_carla, auto=False):
         bound = _udp_bound()
         for off in ("dyno", "reply"):
             port = base + port_slots.OFFSETS[off]
-            if bound.get(port):
-                return (f"UDP port {port} (this slot's dyno) is held by "
-                        f"{_holder(bound[port], owners)[0]}")
+            if not bound.get(port):
+                continue
+            holder, hit = _holder(bound[port], owners)
+            # A slot asked for by number may have its dyno already listening (one started by hand).
+            if off == "dyno" and not auto and hit is None:
+                continue
+            return f"UDP port {port} (this slot's dyno) is held by {holder}"
     if udp:
         bound = _udp_bound()
         if bound.get(udp["reply"]):
@@ -1090,9 +1098,19 @@ def _claim_slot(args, config_yaml):
     if _RUN is not None:
         _RUN.lease["slot"] = k
         _RUN.set_ports(**_lease_port_names(ports, udp))
-        os.environ["FIXS_RUN_DIR"] = _RUN.dir
+        os.environ["FIXS_RUN_DIR"] = _run_files_dir()
         os.environ["FIXS_RUN_ID"] = _RUN.id
     os.environ["FIXS_SLOT"] = str(k)
+
+
+def _run_files_dir():
+    """Where this run's files go: <batch run>/fixs/ under a sheet batch, else the run dir."""
+    batch_run = os.environ.get("FIXS_BATCH_RUN_DIR")
+    if batch_run:
+        d = os.path.join(batch_run, "fixs")
+        os.makedirs(d, exist_ok=True)
+        return d
+    return _RUN.dir
 
 
 RUN_RECORD = "fixs_run.json"
@@ -1108,7 +1126,7 @@ def _record_run(user_yaml, stack_yaml):
         return
     import hashlib
     try:
-        shutil.copyfile(stack_yaml, os.path.join(_RUN.dir, STACK_YAML_COPY))
+        shutil.copyfile(stack_yaml, os.path.join(_run_files_dir(), STACK_YAML_COPY))
         with open(stack_yaml, "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
         record = {"run": _RUN.id, "slot": _SLOT["k"], "host": socket.gethostname(),
@@ -1118,11 +1136,75 @@ def _record_run(user_yaml, stack_yaml):
                   "user_yaml": os.path.abspath(user_yaml) if user_yaml else None,
                   "stack_yaml": os.path.abspath(stack_yaml),
                   "stack_yaml_copy": STACK_YAML_COPY, "stack_yaml_sha256": digest}
-        run_registry._write_json_atomic(os.path.join(_RUN.dir, RUN_RECORD), record)
+        run_registry._write_json_atomic(os.path.join(_run_files_dir(), RUN_RECORD), record)
         if _RUN_INFO:
             run_registry._write_json_atomic(_RUN_INFO, record)
+            if not _FOLD_AT_EXIT:
+                import atexit
+                atexit.register(_fold_run_markers)      # runs before the run dir is removed
+                _FOLD_AT_EXIT.append(True)
     except OSError as exc:
         print(f"[cosim] could not write the run record ({exc}).")
+
+
+# Files the run's processes leave in FIXS_RUN_DIR: fixs.FINISH_FILE and
+# CommonLib/xil/link.py's RIG_FAULT_FILE / RIG_START_FILE.
+FINISH_FILE = "finish.json"
+RIG_FAULT_FILE = "rig_fault.json"
+RIG_START_FILE = "rig_start.json"
+_FOLD_AT_EXIT = []
+
+
+def _marker_path(name):
+    """A marker in the FIXS_RUN_DIR this run handed its processes, or None outside a run."""
+    if _RUN is None:
+        return None
+    return os.path.join(os.environ.get("FIXS_RUN_DIR") or _RUN.dir, name)
+
+
+def _run_marker(name):
+    path = _marker_path(name)
+    return run_registry._read_json(path) if path else None
+
+
+def _finish_reason():
+    """Why fixs.finish() ended this run, or None if nothing called it."""
+    path = _marker_path(FINISH_FILE)
+    if not path or not os.path.isfile(path):
+        return None
+    record = _run_marker(FINISH_FILE)
+    return str((record or {}).get("reason") or "finished")
+
+
+def _await_finish(front_name, front, app_proc):
+    """A run ended by fixs.finish(): the front shuts down, then the app exits, on their own."""
+    print(f"[cosim] run finished ({_finish_reason()}); waiting for {front_name} to shut down.")
+    for proc, grace in ((front, FINISH_GRACE_S), (app_proc, FINISH_APP_GRACE_S)):
+        if proc is None:
+            continue
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            print(f"[cosim] still running {grace} s after the finish; stopping it.")
+
+
+def _fold_run_markers():
+    """Add a rig fault and the rig's START stamp, if the run left them, to --run-info."""
+    fault, start = _run_marker(RIG_FAULT_FILE), _run_marker(RIG_START_FILE)
+    if not _RUN_INFO or (fault is None and start is None):
+        return
+    record = run_registry._read_json(_RUN_INFO)
+    if not isinstance(record, dict):
+        return
+    if fault is not None:
+        record["rig_fault"] = True
+        record["rig_fault_error"] = fault.get("error") if isinstance(fault, dict) else None
+    if isinstance(start, dict):
+        record.update({k: start[k] for k in ("start_stamp", "start_date") if k in start})
+    try:
+        run_registry._write_json_atomic(_RUN_INFO, record)
+    except OSError as exc:
+        print(f"[cosim] could not update {_RUN_INFO} ({exc}).")
 
 
 def _stack_yaml(config_yaml):
@@ -1139,7 +1221,7 @@ def _slot_yaml(config_yaml):
     if not k or not config_yaml or not os.path.isfile(config_yaml):
         return config_yaml
     run_id = _RUN.id if _RUN is not None else f"slot{k}"
-    where = _RUN.dir if _RUN is not None else os.path.join(
+    where = _run_files_dir() if _RUN is not None else os.path.join(
         app_catalog.app_root(), "RealSim_tmp", f"slot{k}_{os.getpid()}")
     dst = os.path.join(where, os.path.basename(config_yaml))
     try:
@@ -1543,6 +1625,7 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
         # Supervise: block on the front process but surface it if any other
         # component dies first - otherwise a dead TrafficLayer just looks like a freeze.
         import peer
+        failed = False
         while _alive(front):
             # The control socket is a component like any other: if the CARLA host
             # hangs up - its Ctrl+C, its CARLA dying, the network going - the feed
@@ -1551,14 +1634,15 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
             if peer.gone(ctl_sock):
                 print("[cosim] the CARLA host disconnected; the feed has stopped. "
                       "Shutting the stack down.")
+                failed = True
                 break
             dead = [(n, p.returncode) for n, p in procs
                     if n != front_name and not _alive(p)]
             if dead:
-                # An app component that ran to its own end is a FINISHED run, not a
-                # failure - saying "the feed has stopped" for a clean exit sends
-                # people looking for a crash that did not happen.
-                if all(rc == 0 for _n, rc in dead):
+                # A component that exited 0 ended the run; it did not break it.
+                if _finish_reason() is not None:
+                    pass                    # _await_finish, below
+                elif all(rc == 0 for _n, rc in dead):
                     print(f"[cosim] {', '.join(n for n, _ in dead)} finished; "
                           f"stopping the stack.")
                     # Let the front finish on its own: its summary and any video are written at exit.
@@ -1570,14 +1654,18 @@ def run_native_stack(config_yaml, sumocfg, tl_table, cfg, args, app=None,
                     broke = ", ".join(f"{n} ({rc})" for n, rc in dead if rc != 0)
                     print(f"[cosim] {broke} exited while the co-sim was running; "
                           f"the feed has stopped. Shutting the stack down.")
+                    failed = True
                 break
             time.sleep(1.0)
+        if _finish_reason() is not None:
+            _await_finish(front_name, front, app_proc)
         rc = front.poll()
         if rc is None:
             rc = 0
         else:
             print(f"[cosim] {front_name} exited ({rc}); stopping the stack.")
-        return rc
+        # The front is still alive when another component broke: the run still failed.
+        return rc or (1 if failed else 0)
     finally:
         for name, p in reversed(procs):
             if p.poll() is None:
@@ -1847,6 +1935,12 @@ CARLA_CONTRACT = ("-carla-rpc-port", "-game")
 # Console commands run at startup; an app or --carla-args giving its own -ExecCmds replaces these.
 CARLA_EXEC_CMDS = "-ExecCmds=r.DistanceFieldAO 0"
 
+# No audio device: a Remote Desktop disconnect removes it and stalls the game thread.
+CARLA_NO_AUDIO = "-nosound"
+
+# Launches allowed when the server dies before opening its port (Unreal crashes in LoadMap).
+CARLA_START_ATTEMPTS = 2
+
 
 def parse_carla_args(text):
     """'-quality-level=Low -RenderOffScreen' -> {'-quality-level': 'Low', '-RenderOffScreen': ''}."""
@@ -1905,6 +1999,7 @@ def _carla_command(cfg, port, render_offscreen, quality_level=None, level=None):
         cmd += ["-game", f"-carla-rpc-port={port}", *env.EDITOR_LAUNCH_FLAGS]
     if quality_level:
         cmd.append(f"-quality-level={quality_level}")  # Low is much cheaper to render
+    cmd.append(CARLA_NO_AUDIO)
     # Distance-field AO's frame history leaves dark copies of a moving car on the road (#480).
     cmd.append(CARLA_EXEC_CMDS)
     if render_offscreen:
@@ -1947,6 +2042,23 @@ def launch_carla(cfg, port=2000, render_offscreen=False, quality_level=None, lev
         # Outlives the caller: for a script that only boots CARLA for others to use.
         return subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     return _spawn("CARLA", cmd, new_session=platform.system() != "Windows")
+
+
+def start_carla(cfg, args, level, app, attempts=CARLA_START_ATTEMPTS):
+    """Launch CARLA and wait for its RPC port; relaunch a server that died first."""
+    for attempt in range(1, attempts + 1):
+        proc = launch_carla(cfg, args.carla_port, args.render_offscreen,
+                            args.quality_level, level, app=app, carla_args=args.carla_args)
+        if wait_for_port(args.carla_host, args.carla_port, proc=proc, cfg=cfg):
+            return proc
+        # A server still alive here timed out; only one that exited is worth relaunching.
+        timed_out = proc.poll() is None
+        kill_carla(proc)
+        if timed_out or attempt == attempts:
+            break
+        print(f"[cosim] relaunching CARLA (attempt {attempt + 1} of {attempts}).")
+    sys.exit("[cosim] CARLA never became reachable; not starting the "
+             "stack. See the lines above for why.")
 
 
 def report_traffic_lights(world, tls_manager, cfg, target_map):
@@ -2428,8 +2540,13 @@ def _kill_pid_tree(pid):
         pass
 
 
-def kill_carla(proc):
+def kill_carla(proc, wait=30.0):
     _kill_pid_tree(proc.pid)
+    # taskkill returns before the process is gone; the next launch must not overlap it.
+    try:
+        proc.wait(timeout=wait)
+    except subprocess.TimeoutExpired:
+        print(f"[CARLA] PID {proc.pid} still exiting after {wait:g}s; continuing.")
 
 
 def _net_from_sumocfg(sumocfg):
@@ -4649,7 +4766,43 @@ def build_parser():
     ap.add_argument("--run-info", default=None, metavar="FILE",
                     help="also write this run's record (run id, port slot, ports, yaml) to "
                          "FILE; the run dir holding fixs_run.json is removed when the run ends")
+    ap.add_argument("--batch", nargs="?", const="", default=None, metavar="SHEET",
+                    help="run every row of a run sheet (.xlsx or .csv), one co-sim after "
+                         "another; with no SHEET, pick one from the application repo's "
+                         "batches/ folder. Shows the plan and asks before the first run; "
+                         "other options given here apply to every run. See "
+                         "Carla/README.md, 'Batch runs from a run sheet'")
+    ap.add_argument("--on-fail", choices=["next", "retry", "stop"], default=None,
+                    help="with --batch: after a failed run go on to the next row, retry it "
+                         "once first, or stop the batch (default: asked; 'next' with --yes). "
+                         "A rig fault always stops the batch")
+    ap.add_argument("--yes", action="store_true",
+                    help="with --batch: answer its questions with the defaults (resume an "
+                         "unfinished batch of this run sheet, start), for a script")
+    ap.add_argument("--record", action="store_true",
+                    help="with --batch: one OBS video of the whole batch, by the recorder the "
+                         "app declares in apps.json (\"batch\": {\"recorder\": ...})")
     return ap
+
+
+def _run_batch(args):
+    """run_cosim --batch: the runs a sheet lists, one after another (CommonLib/fixs/batch.py)."""
+    cfg = env.load_config()
+    if cfg is not None:
+        env.reexec_under_configured(__file__, cfg, tag="cosim")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "fixs_batch", os.path.join(FIXS_ROOT, "CommonLib", "fixs", "batch.py"))
+    batch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(batch)
+    parser = build_parser()
+    batch.use_parser(parser)
+    return batch.sheet_main(
+        args.batch, on_fail=args.on_fail, yes=args.yes, record=args.record, app=args.app,
+        map=args.map, config=args.config, app_args=os.environ.get("COSIM_APP_ARGS"),
+        forwarded=batch.strip_options(sys.argv[1:], parser, batch.SHEET_OWNED),
+        root=app_catalog.app_root(), apps=app_catalog.load_catalog(),
+        interactive=_stdin_is_console())
 
 
 def main():
@@ -4697,6 +4850,11 @@ def main():
         return run_list()
     if args.stop:
         return run_registry.stop_run(args.stop, log=print)
+    if args.batch is not None:
+        return _run_batch(args)
+    if args.record:
+        sys.exit("[cosim] --record goes with --batch; a single run is recorded by its app "
+                 "(--app-args --record).")
 
     # --doctor and --version answer a question and stop. Neither touches a map, a
     # setup or a server, so they are safe to run at any time - including while a
@@ -5698,13 +5856,7 @@ def main():
                              f"its holder cannot be identified; free it or pass "
                              f"--no-launch to use what is running.")
             _tell_peer(ctl_sock, "launch", "starting the CARLA server")
-            carla_proc = launch_carla(cfg, args.carla_port, args.render_offscreen,
-                                      args.quality_level, target_level,
-                                      app=app, carla_args=args.carla_args)
-            if not wait_for_port(args.carla_host, args.carla_port,
-                                 proc=carla_proc, cfg=cfg):
-                sys.exit("[cosim] CARLA never became reachable; not starting the "
-                         "stack. See the lines above for why.")
+            carla_proc = start_carla(cfg, args, target_level, app)
 
         # A remote CARLA with a peer listening: ask it to serve this map rather
         # than requiring someone to have started it by hand with the right one.

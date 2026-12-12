@@ -18,6 +18,8 @@ dependencies:
   - shapely
   # standalone/run_synchronization/sumo_integration/sumo_simulation.py imports lxml.etree.
   - lxml
+  # CommonLib/fixs/batch.py reads and writes run sheets (run_cosim --batch).
+  - openpyxl
   # No vs2015_runtime / vc14_runtime: win-64 only, and python pulls them in on Windows.
   - pip
   - pip:

@@ -13,17 +13,14 @@ this documentation (pick it in the version menu at the bottom left).
 ## Downloads
 
 All builds are on the [GitHub Releases](https://github.com/ORNL-Real-Sim/FIXS/releases)
-page. A channel's release carries `fixs-build-<channel>.zip` (Windows) and, on the
-0.9 trains and later, `fixs-build-<channel>-linux-x86_64.zip`. Applications install a
+page. A channel's release carries `fixs-build-<channel>.zip` (Windows) and
+`fixs-build-<channel>-linux-x86_64.zip` (Linux). Applications install a
 build with their own update command (for example `run_cosim.bat --update-fixs`),
 which unpacks it with [`scripts/update_fixs.ps1`](../scripts/update_fixs.ps1).
 
 ## Release notes
 
-Release notes are on each GitHub release. The last fixed-version releases are
-[v0.7.0](https://github.com/ORNL-Real-Sim/FIXS/releases/tag/v0.7.0) and
-[v0.6.0](https://github.com/ORNL-Real-Sim/FIXS/releases/tag/v0.6.0); 0.9.0 is on the
-beta and alpha channels.
+Release notes are on each GitHub release.
 
 How CI builds and publishes the channels is described in
 [BUILD.md](BUILD.md#rolling-release-channels).

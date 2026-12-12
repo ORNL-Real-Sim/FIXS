@@ -11,6 +11,7 @@ transport and not the model.
 
 Wire format matches the ORNL cell so our software can talk to it directly: two
 little-endian float32, 8 bytes, references on :5010 and measurements on :5011.
+UdpRig's START alone carries a third float32 (see ``UdpRig.start``).
 Steer is carried because the packet carries it; nothing here acts on it, because
 this bench is longitudinal.
 
@@ -25,6 +26,7 @@ and "fall back to your own reference" are both right somewhere, so the link does
 not choose.
 """
 
+import json
 import math
 import os
 import socket
@@ -33,6 +35,7 @@ import time
 
 _PACKET = struct.Struct('<2f')
 PACKET_SIZE = _PACKET.size                  # 8
+_START_PACKET = struct.Struct('<3f')        # (START, v0, HHMMSS), 12 bytes
 REFERENCE_PORT = 5010                       # simulator -> dyno
 MEASUREMENT_PORT = 5011                     # dyno -> simulator
 # Port slot k >= 1 (run_cosim --slot) moves both into its block: 20000 + 100k + 70 / + 71.
@@ -273,7 +276,8 @@ class TcpLink(object):
 # run start and stop, for a rig answering in lockstep (#473)
 # --------------------------------------------------------------------------- #
 #: Control codes, carried in the packet's speed slot: a commanded speed is never negative.
-#: Host -> rig: (START, v0) ramp to v0 and start logging; (STOP, 0) the car goes back to the rig;
+#: Host -> rig: (START, v0, HHMMSS) ramp to v0 and start logging, HHMMSS naming the log;
+#: (STOP, 0) the car goes back to the rig;
 #: (EMERGENCY, a) this step only, brake toward rest at the car's hardest rate, a the braking
 #: asked for (opt-in: XilSetup.Rig.EmergencyCode; otherwise the step is sent as (0, a)).
 #: Rig -> host: (HELLO, 0) on start-up; (START, v) settled at v; (STOP, v) released at v (0 once at rest);
@@ -308,8 +312,23 @@ def _say(msg):
 
 #: The rig's events, one timestamped line each, in the run folder (FIXS_RUN_DIR).
 EVENTS_FILE = 'dyno_events.txt'
+#: Written in the run folder when the rig reports FAULT; run_cosim folds it into --run-info.
+RIG_FAULT_FILE = 'rig_fault.json'
+#: The START stamp, in the run folder; run_cosim folds it into --run-info.
+RIG_START_FILE = 'rig_start.json'
 #: While waiting on START or STOP, say so this often [s].
 REMIND_S = 30.0
+
+
+def _writeJson(path, data):
+    """Write `data` to `path` atomically; a failure is reported, never raised."""
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, path)
+    except OSError as exc:
+        _say('[rig] could not write %s (%s)' % (path, exc))
 
 
 def _minutes(s):
@@ -325,8 +344,11 @@ class UdpRig(object):
         rig.stop()                       # until the rig answers STOP
 
     START and STOP are resent every ``resend_s`` until answered; the rig answers a
-    repeat by acknowledging again. A rig must also ramp down on its own when no
-    packet arrives for a few seconds, since a killed process never sends STOP.
+    repeat by acknowledging again. START is ``(-2, v0, HHMMSS)``: FIXS's local time
+    at the run's first START (``start_stamp``), the same on every resend, which the
+    rig names its log by. Every other packet is 8 bytes. A rig must also ramp down on
+    its own when no packet arrives for a few seconds, since a killed process never
+    sends STOP.
 
     The rig answers STOP once FIXS no longer controls the car: at rest after its own
     ramp-down, or at once when a driver takes over. Its program may exit after that
@@ -352,6 +374,7 @@ class UdpRig(object):
         self._log = log
         #: Where every event is also appended; default the run folder's EVENTS_FILE, if there is one.
         run_dir = os.environ.get('FIXS_RUN_DIR')
+        self._runDir = run_dir or None
         self.events = events if events is not None else (
             os.path.join(run_dir, EVENTS_FILE) if run_dir else None)
         self._clock = clock
@@ -362,6 +385,10 @@ class UdpRig(object):
         self.startSpeed = None
         self.misses = 0
         self._missRun = 0
+        #: HHMMSS of FIXS's local clock at the first START (e.g. 143205), and that moment
+        #: as a local time.struct_time. None until start() is called.
+        self.start_stamp = None
+        self.start_time = None
 
     @classmethod
     def fromConfig(cls, xil, reply_port=MEASUREMENT_PORT, **options):
@@ -384,11 +411,21 @@ class UdpRig(object):
             except OSError:
                 pass
 
-    def _send(self, speed, second):
+    def _send(self, speed, second, third=None):
+        data = (pack(speed, second) if third is None
+                else _START_PACKET.pack(float(speed), float(second), float(third)))
         try:
-            self._sock.sendto(pack(speed, second), self.peer)
+            self._sock.sendto(data, self.peer)
         except OSError:
             pass
+
+    def _fault(self, msg):
+        """A RigError for a FAULT the rig reported, marked in the run folder for run_cosim."""
+        if self._runDir:
+            _writeJson(os.path.join(self._runDir, RIG_FAULT_FILE),
+                       {'rig': '%s:%d' % self.peer, 'error': msg,
+                        'at': time.strftime('%Y-%m-%d %H:%M:%S')})
+        return RigError(msg)
 
     def _drain(self):
         """Drop whatever is queued: a late answer belongs to an earlier command."""
@@ -418,8 +455,8 @@ class UdpRig(object):
             if len(data) >= PACKET_SIZE:
                 return unpack(data)
 
-    def _request(self, which, value, timeout):
-        """Send (which, value) until the rig acknowledges it; the ack's value, or None on timeout (0: none)."""
+    def _request(self, which, value, timeout, third=None):
+        """Send (which, value[, third]) until the rig acknowledges it; the ack's value, or None on timeout (0: none)."""
         begun = self._clock()
         deadline = begun + timeout if timeout > 0 else float('inf')
         remind = begun + REMIND_S
@@ -429,7 +466,7 @@ class UdpRig(object):
                 self._note('[rig] still waiting for the rig to answer %s (%s)'
                           % (codeName(which), _minutes(self._clock() - begun)))
                 remind += REMIND_S
-            self._send(which, value)
+            self._send(which, value, third)
             resend_at = min(deadline, self._clock() + self.resend_s)
             while True:
                 got = self._recv(resend_at - self._clock())
@@ -439,8 +476,8 @@ class UdpRig(object):
                 if c == which:
                     return got[1]
                 if c == FAULT:
-                    raise RigError('rig %s:%d reported a fault (%g) during %s'
-                                   % (self.peer + (got[1], codeName(which))))
+                    raise self._fault('rig %s:%d reported a fault (%g) during %s'
+                                      % (self.peer + (got[1], codeName(which))))
                 if c == HELLO:
                     break                   # it has just come up: ask again now
         return None
@@ -449,13 +486,26 @@ class UdpRig(object):
         """Ask the rig to ramp to `v0` m/s; return the speed it settled at."""
         v0 = max(0.0, float(v0))
         self._note('[rig] START: ramp to %.2f m/s (%s:%d)' % ((v0,) + self.peer))
-        v = self._request(START, v0, self.start_timeout_s)
+        if self.start_stamp is None:
+            self._stamp(time.localtime())
+        v = self._request(START, v0, self.start_timeout_s, self.start_stamp)
         if v is None:                       # only with a StartTimeout
             raise RigError('rig %s:%d did not answer START in %.0f s'
                            % (self.peer + (self.start_timeout_s,)))
         self.started, self.startSpeed = True, v
         self._note('[rig] ready at %.2f m/s' % v)
         return v
+
+    def _stamp(self, now):
+        """Fix this run's START stamp at `now` and record it."""
+        self.start_time = now
+        self.start_stamp = now.tm_hour * 10000 + now.tm_min * 100 + now.tm_sec
+        self._note('[rig] START stamp %06d (%s)'
+                   % (self.start_stamp, time.strftime('%Y-%m-%d %H:%M:%S', now)))
+        if self._runDir:
+            _writeJson(os.path.join(self._runDir, RIG_START_FILE),
+                       {'start_stamp': self.start_stamp,
+                        'start_date': time.strftime('%Y-%m-%d', now)})
 
     def exchange(self, vref, aref, dt, emergency=False):
         """Send one command and return the speed the rig reached, or None if it did not answer."""
@@ -476,7 +526,7 @@ class UdpRig(object):
                 self._missRun = 0
                 return got[0]
             if c == FAULT:
-                raise RigError('rig %s:%d reported a fault (%g)' % (self.peer + (got[1],)))
+                raise self._fault('rig %s:%d reported a fault (%g)' % (self.peer + (got[1],)))
             if c == HELLO:
                 raise RigError('rig %s:%d restarted mid-run' % self.peer)
             # a late START/STOP acknowledgement: keep waiting for this step's answer

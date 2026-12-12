@@ -158,7 +158,7 @@ under WSL or Python 3.11 instead.
 This section documents known rough edges in the codebase for contributors.
 
 ### C++ Core
-- **`TrafficHelper.cpp` (~1743 lines)** — Monolithic; SUMO and VISSIM paths are interleaved rather than separated. Tracked in milestone 0.8.0.
+- **`TrafficHelper.cpp` (~1743 lines)** — Monolithic; SUMO and VISSIM paths are interleaved rather than separated.
 - **`mainTrafficLayer.cpp` (~1396 lines)** — Main function is too large; refactor tracked in issue [#113](https://github.com/ORNL-Real-Sim/FIXS/issues/113).
 - **`ConfigHelper.cpp` (~1169 lines)** — Contains several dead `// TODO: add code` branches and commented-out error message blocks.
 - **C++ headers have no Doxygen comments** — `ConfigHelper.h`, `SocketHelper.h`, `MsgHelper.h` have zero doc comments; C++ API autodoc deferred until comments are added (see issue [#137](https://github.com/ORNL-Real-Sim/FIXS/issues/137)).
