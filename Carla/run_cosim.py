@@ -2561,6 +2561,15 @@ def _net_from_sumocfg(sumocfg):
     return None
 
 
+def _table_has_gantry(tl_table):
+    """True if the table came from the gantry-aware generator (it has approach_id)."""
+    try:
+        with open(tl_table, newline="", encoding="utf-8") as f:
+            return "approach_id" in f.readline()
+    except OSError:
+        return False
+
+
 def resolve_tl_table(sumocfg, force=False, cache_name=None):
     """Generate this scenario's traffic-light table from the SUMO net. It is cached in
     the map's per-map folder ~/.fixs/maps/<cache_name>/tl_table.csv (cache_name = the
@@ -2589,8 +2598,10 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None):
         cache = os.path.join(os.path.dirname(env.CONFIG_PATH), "tables")
         out = os.path.join(cache, os.path.splitext(os.path.basename(net))[0] + "_tls.csv")
     if os.path.isfile(out) and not force:
-        print(f"[cosim] TL table: cached generated {out}")
-        return out
+        if _table_has_gantry(out):
+            print(f"[cosim] TL table: cached generated {out}")
+            return out
+        print(f"[cosim] TL table: {out} predates mast arms; regenerating.")
     try:
         sys.path.insert(0, os.path.join(HERE, "utils"))
         import extract_sumo_tls_as_table as gen
@@ -5753,7 +5764,8 @@ def main():
                       f"no placement.yaml now. Keeping the lights already in the map; "
                       f"restore the manifest to change them.")
 
-            placed = place_tls.tls_placed(cfg["carla_root"], target_map, tl_fingerprint)
+            placed = place_tls.tls_placed(cfg["carla_root"], target_map, tl_fingerprint,
+                                          table=place_tls.table_digest(tl_table))
             if (not placed) or args.reimport:
                 # A manifest change re-places on its own: unlike a fresh import, it
                 # needs no --reimport, since the numbers it carries are exactly what
