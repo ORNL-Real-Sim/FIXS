@@ -22,8 +22,9 @@ pytest.importorskip("pandas")
 import extract_sumo_tls_as_table as gen  # noqa: E402
 import tl_gantry  # noqa: E402
 
-NETS = [os.path.join(REPO, "tests", "ShallowfordRdSCIL", "sumoFiles", "ShallowfordRd_RL.net.xml"),
-        os.path.join(REPO, "tests", "CarMaker", "JunctionStopTest", "junction.net.xml")]
+# Kept beside the tests: the unit-test CI checks out only tests/Python of tests/.
+NETS = [os.path.join(HERE, "tl_gantry_nets", "ShallowfordRd_RL.net.xml"),
+        os.path.join(HERE, "tl_gantry_nets", "junction.net.xml")]
 
 
 def _rows(path):
