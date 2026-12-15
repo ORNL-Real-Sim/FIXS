@@ -54,6 +54,7 @@ CommonLib/RealSimVersion.h
 
 # Build artifacts generated in CommonLib/ by build scripts (copied to build/ by dispatch)
 CommonLib/*.mexw64
+CommonLib/matlab/*.mexw64
 CommonLib/*.lib
 CommonLib/*.a
 # Single-header amalgamation - not used in any source file

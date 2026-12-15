@@ -78,6 +78,10 @@ Tool versions come from `dependencies.yaml`:
 
 ## Plain Simulink on dSPACE
 
+The FIXS block ([Simulink](SimulinkDoc.md)) runs on dSPACE too: set its Transport to
+*dSPACE (ConfigurationDesk TCP)* and it needs neither the template below nor the
+`InitFcn` initialization. The template remains for existing models.
+
 ### Start from the template
 
 `CommonLib/RealSimTemplate_dSPACE.slx` is the starting model. It contains the

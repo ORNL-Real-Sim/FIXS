@@ -22,6 +22,7 @@ Real-Sim Documentation
    VISSIMdoc
    SUMOdoc
    CarMakerDoc
+   SimulinkDoc
    dSPACEDoc
    CARLAdoc
 

@@ -52,6 +52,7 @@ Shared library code and utilities used across all simulators.
 - `MathLibrary.h` - Mathematical utility functions *(legacy - not currently used)*
 
 **MATLAB/Simulink Files:**
+- `matlab/` - The FIXS Simulink block: library `FIXS.slx`, bus types `FIXS.sldd`, the `+fixs` code it runs, and its host transport `src/fixs_socket.cpp`. Regenerate the library with `tools/buildFixsLibrary.m`; see `matlab/README.md`. The `RealSim*` files below are the legacy embedded blocks it replaces.
 - `RealSimPack.m` - Simulink block that packs vehicle data into bytes and transmits to traffic simulator
 - `RealSimDepack.m` - Simulink block that unpacks received traffic data into bus signals
 - `RealSimSocket.cpp/.mexw64` - MEX S-function for TCP socket communication in Simulink
