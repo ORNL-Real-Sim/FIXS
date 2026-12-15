@@ -101,6 +101,32 @@ def test_heads_face_back_up_their_lane():
     assert off(tl_gantry.lane_facing(shape, 0.01), -135.0) < 1.0
 
 
+def test_cached_table_follows_the_net(tmp_path, monkeypatch, capsys):
+    import shutil
+    import carla_env_setup as env
+    import run_cosim
+    monkeypatch.setattr(env, "CONFIG_PATH", str(tmp_path / "fixs" / "carla.json"))
+    net = tmp_path / "scn" / "junction.net.xml"
+    net.parent.mkdir()
+    shutil.copy(NETS[1], net)
+    cfg = net.parent / "junction.sumocfg"
+    cfg.write_text('<configuration><input><net-file value="junction.net.xml"/></input></configuration>',
+                   encoding="utf-8")
+
+    def resolve(force=False):
+        capsys.readouterr()
+        path = run_cosim.resolve_tl_table(str(cfg), force=force, cache_name="m")
+        return path, capsys.readouterr().out
+
+    table, out = resolve()
+    assert "generated from" in out and os.path.isfile(table + ".source")
+    assert "cached" in resolve()[1]
+    net.write_text(net.read_text(encoding="utf-8").replace("<net ", "<net  ", 1), encoding="utf-8")
+    assert "regenerating" in resolve()[1]                 # the library shipped a new net
+    assert "cached" in resolve()[1]
+    assert "generated from" in resolve(force=True)[1]     # --reimport
+
+
 def test_changed_table_means_not_placed(tmp_path, monkeypatch):
     import place_tls
     marker = tmp_path / "marker"

@@ -264,6 +264,9 @@ def parse_sumo_tls_from_netxml(
     return traffic_light_groups, junction_shapes
 
 TABLE_COLUMNS = ['junction_id', 'link_id', 'x', 'y', 'z', 'heading']
+# Bump when a generated table would change for the same net: cached tables are then
+# regenerated (run_cosim.resolve_tl_table) and maps re-placed.
+GENERATOR_VERSION = "gantry-1"
 
 
 def tls_groups_to_df(traffic_light_groups):

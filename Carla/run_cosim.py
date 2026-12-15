@@ -2561,13 +2561,22 @@ def _net_from_sumocfg(sumocfg):
     return None
 
 
-def _table_has_gantry(tl_table):
-    """True if the table came from the gantry-aware generator (it has approach_id)."""
+def _tl_table_source(net, generator_version):
+    """What a cached TL table was generated from: the net's digest and the generator."""
+    import hashlib
+    h = hashlib.sha256()
+    with open(net, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return f"net={h.hexdigest()}\ngenerator={generator_version}\n"
+
+
+def _read_text(path):
     try:
-        with open(tl_table, newline="", encoding="utf-8") as f:
-            return "approach_id" in f.readline()
+        with open(path, encoding="utf-8") as f:
+            return f.read()
     except OSError:
-        return False
+        return None
 
 
 def resolve_tl_table(sumocfg, force=False, cache_name=None):
@@ -2585,6 +2594,9 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None):
     baked from that stale copy - heads fanned across the full lane width - while the
     generator was producing the current layout into tl_table.csv, unused. The table is
     derived from the net, so the net is the only thing it should depend on.
+
+    The cache is keyed on that net and on the generator (`<table>.source`): an updated
+    net or a newer generator regenerates it, and the changed table re-places the map.
     """
     net = _net_from_sumocfg(sumocfg)
     if not net or not os.path.isfile(net):
@@ -2597,16 +2609,21 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None):
     else:
         cache = os.path.join(os.path.dirname(env.CONFIG_PATH), "tables")
         out = os.path.join(cache, os.path.splitext(os.path.basename(net))[0] + "_tls.csv")
-    if os.path.isfile(out) and not force:
-        if _table_has_gantry(out):
-            print(f"[cosim] TL table: cached generated {out}")
-            return out
-        print(f"[cosim] TL table: {out} predates mast arms; regenerating.")
     try:
         sys.path.insert(0, os.path.join(HERE, "utils"))
         import extract_sumo_tls_as_table as gen
+        source = _tl_table_source(net, gen.GENERATOR_VERSION)
+        stamp = out + ".source"
+        if os.path.isfile(out) and not force:
+            if _read_text(stamp) == source:
+                print(f"[cosim] TL table: cached generated {out}")
+                return out
+            print(f"[cosim] TL table: {out} was generated from a different net or an older "
+                  f"generator; regenerating.")
         os.makedirs(cache, exist_ok=True)
         gen.generate_table(net, out)
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(source)
         print(f"[cosim] TL table: generated from {os.path.basename(net)} -> {out}")
         return out
     except Exception as exc:
