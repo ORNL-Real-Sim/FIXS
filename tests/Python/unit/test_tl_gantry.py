@@ -127,6 +127,38 @@ def test_cached_table_follows_the_net(tmp_path, monkeypatch, capsys):
     assert "generated from" in resolve(force=True)[1]     # --reimport
 
 
+def test_maps_not_placed_here_keep_the_layout_they_were_placed_with(tmp_path, monkeypatch):
+    # A packaged CARLA runs heads cooked elsewhere: it gets the pre-arm layout, cached apart
+    # from the source build's, unless the cooked map ships the table it was placed from.
+    import shutil
+    import carla_env_setup as env
+    import import_map
+    import run_cosim
+    monkeypatch.setattr(env, "CONFIG_PATH", str(tmp_path / "fixs" / "carla.json"))
+    net = tmp_path / "scn" / "junction.net.xml"
+    net.parent.mkdir()
+    shutil.copy(NETS[1], net)
+    cfg = net.parent / "junction.sumocfg"
+    cfg.write_text('<configuration><input><net-file value="junction.net.xml"/></input></configuration>',
+                   encoding="utf-8")
+
+    arms = run_cosim.resolve_tl_table(str(cfg), cache_name="m")
+    plain = run_cosim.resolve_tl_table(str(cfg), cache_name="m", gantry=False)
+    assert arms != plain and os.path.isfile(arms)
+    assert "approach_id" in _rows(arms)[0] and "approach_id" not in _rows(plain)[0]
+    expected = gen.generate_table(NETS[1], str(tmp_path / "ref.csv"), gantry=False)
+    assert _rows(plain) == _rows(expected)
+
+    packaged = {"mode": "packaged", "carla_root": str(tmp_path / "carla")}
+    assert run_cosim.shipped_tl_table(packaged, "m") is None
+    shipped = os.path.join(import_map.cooked_content_dir(packaged["carla_root"], "m", mode="packaged"),
+                           "tl_table.csv")
+    os.makedirs(os.path.dirname(shipped))
+    shutil.copy(arms, shipped)
+    assert run_cosim.shipped_tl_table(packaged, "m") == shipped
+    assert run_cosim.shipped_tl_table({"mode": "source", "carla_root": packaged["carla_root"]}, "m") is None
+
+
 def test_changed_table_means_not_placed(tmp_path, monkeypatch):
     import place_tls
     marker = tmp_path / "marker"

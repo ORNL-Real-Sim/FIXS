@@ -2579,7 +2579,7 @@ def _read_text(path):
         return None
 
 
-def resolve_tl_table(sumocfg, force=False, cache_name=None):
+def resolve_tl_table(sumocfg, force=False, cache_name=None, gantry=True):
     """Generate this scenario's traffic-light table from the SUMO net. It is cached in
     the map's per-map folder ~/.fixs/maps/<cache_name>/tl_table.csv (cache_name = the
     cooked map name), else the shared ~/.fixs/tables/<net>_tls.csv. `force`
@@ -2597,18 +2597,20 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None):
 
     The cache is keyed on that net and on the generator (`<table>.source`): an updated
     net or a newer generator regenerates it, and the changed table re-places the map.
+    `gantry=False` gives the layout from before mast arms, cached under its own name.
     """
     net = _net_from_sumocfg(sumocfg)
     if not net or not os.path.isfile(net):
         print("[cosim] no TL table and no net to generate one from; TL sync off.")
         return None
     maps_root = os.path.join(os.path.dirname(env.CONFIG_PATH), "maps")
+    suffix = "" if gantry else "_plain"
     if cache_name:
         cache = os.path.join(maps_root, cache_name)
-        out = os.path.join(cache, "tl_table.csv")
+        out = os.path.join(cache, f"tl_table{suffix}.csv")
     else:
         cache = os.path.join(os.path.dirname(env.CONFIG_PATH), "tables")
-        out = os.path.join(cache, os.path.splitext(os.path.basename(net))[0] + "_tls.csv")
+        out = os.path.join(cache, os.path.splitext(os.path.basename(net))[0] + f"_tls{suffix}.csv")
     try:
         sys.path.insert(0, os.path.join(HERE, "utils"))
         import extract_sumo_tls_as_table as gen
@@ -2621,7 +2623,7 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None):
             print(f"[cosim] TL table: {out} was generated from a different net or an older "
                   f"generator; regenerating.")
         os.makedirs(cache, exist_ok=True)
-        gen.generate_table(net, out)
+        gen.generate_table(net, out, gantry=gantry)
         with open(stamp, "w", encoding="utf-8") as f:
             f.write(source)
         print(f"[cosim] TL table: generated from {os.path.basename(net)} -> {out}")
@@ -2629,6 +2631,19 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None):
     except Exception as exc:
         print(f"[cosim] could not generate TL table ({exc}); TL sync off.")
         return None
+
+
+def shipped_tl_table(cfg, target_map):
+    """The TL table a cooked map ships beside its content (the one it was placed from), or None."""
+    if not cfg or cfg.get("mode") != "packaged" or not target_map:
+        return None
+    import import_map
+    path = os.path.join(import_map.cooked_content_dir(cfg["carla_root"], target_map,
+                                                      mode="packaged"), "tl_table.csv")
+    if os.path.isfile(path):
+        print(f"[cosim] TL table: shipped with the cooked map, {path}")
+        return path
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -5556,7 +5571,12 @@ def main():
     # the sumocfg, else generated from the SUMO net (cached ~/.fixs/tables).
     tl_table = args.tl_table
     if tls_manager == "sumo" and not tl_table:
-        tl_table = resolve_tl_table(sumocfg, force=args.reimport, cache_name=target_map)
+        # Both syncs match heads to rows by position, so the table must be the one the
+        # map's heads were placed from. Only a source build places them here.
+        places_here = cfg is not None and cfg.get("mode") == "source"
+        tl_table = None if places_here else shipped_tl_table(cfg, target_map)
+        tl_table = tl_table or resolve_tl_table(sumocfg, force=args.reimport,
+                                                cache_name=target_map, gantry=places_here)
 
     # The scenario yaml, written like tl_table.csv: always, on first use (refreshed
     # by --reimport). Deliberately BEFORE the CARLA launch and the --prep-only
