@@ -133,7 +133,7 @@ classdef TestFixsCodec < matlab.unittest.TestCase
             L = fixs.internal.vehicleLayout();
             mask = double(ismember(L(:, 1)', {'id', 'type', 'speed', 'speedDesired', 'accelerationDesired', 'color'}));
             p = fixs.Pack('FieldMask', mask, 'Color', 255);
-            [bytes, n] = p(sampleVehicle('ego', 5), 11, -1.5, 3.2);
+            [bytes, n] = p(sampleVehicle('ego', 5), 11, -1.5, 3.2, zeros(4, 1));
             d = depack(mask, 'ego', 1, 1e5);
             [ego, ~, st] = d(bytes, n, 3, 0);
             tc.verifyEqual(st.newData, 1);
@@ -141,6 +141,21 @@ classdef TestFixsCodec < matlab.unittest.TestCase
             tc.verifyEqual(ego.accelerationDesired, -1.5, 'AbsTol', 1e-6);
             tc.verifyEqual(ego.color, 255);
             tc.verifyEqual(st.trafficTime, 3.2, 'AbsTol', 1e-5);
+        end
+
+        function packSendsPoseUnderTheEgoId(tc)
+            L = fixs.internal.vehicleLayout();
+            mask = double(ismember(L(:, 1)', {'id', 'speed', 'speedDesired', 'positionX', 'positionY', 'positionZ', 'heading'}));
+            id = zeros(50, 1, 'uint8');
+            id(1:5) = uint8('egoCm');
+            p = fixs.Pack('FieldMask', mask, 'SendPose', true, 'EgoId', id, 'EgoIdLength', 5);
+            % Before TrafficLayer has sent the ego, the echoed record is empty.
+            [bytes, n] = p(fixs.internal.emptyVehicle(), 7, 0, 1, [120.5; -3.25; 0.5; 270]);
+            d = depack(mask, 'egoCm', 1, 1e5);
+            [ego, ~, st] = d(bytes, n, 3, 0);
+            tc.verifyEqual(st.egoInNetwork, 1);
+            tc.verifyEqual([ego.positionX ego.positionY ego.positionZ ego.heading], [120.5 -3.25 0.5 270], 'AbsTol', 1e-4);
+            tc.verifyEqual([ego.speed ego.speedDesired], [7 7], 'AbsTol', 1e-6);
         end
 
         function configEgoOnlyIsOneVehicle(tc)

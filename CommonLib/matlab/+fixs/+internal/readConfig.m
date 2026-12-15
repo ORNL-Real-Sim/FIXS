@@ -12,8 +12,7 @@ sim = getField(y, 'SimulationSetup', struct());
 if isfield(sim, 'VehicleMessageField') && ~isempty(sim.VehicleMessageField)
     fields = asCellstr(sim.VehicleMessageField);
 else
-    % TrafficLayer's default when the key is absent (ConfigHelper.cpp); its list spells
-    % accelerationDesired wrong, so that field is not sent and is left out here too.
+    % TrafficLayer's default when the key is absent (ConfigHelper.cpp).
     fields = {'id', 'type', 'speed', 'positionX', 'positionY', 'positionZ', 'heading', 'color', ...
         'linkId', 'laneId', 'distanceTravel', 'acceleration', 'speedDesired', 'hasPrecedingVehicle', ...
         'precedingVehicleId', 'precedingVehicleDistance', 'precedingVehicleSpeed', 'signalLightDistance', ...

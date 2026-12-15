@@ -20,6 +20,10 @@ p.Log = double(strcmp(m.EnableLog, 'on'));
 rgba = double(m.Color);
 p.Color = sum(rgba(:)' .* [2^24 2^16 2^8 1]);
 p.TxSize = 1024;
+p.SendPose = strcmp(m.PoseInput, 'on');
+if ~isLibrary(blk)
+    setPosePort(blk, p.SendPose);
+end
 
 % Defaults that let the block draw and load before a config is readable.
 L = fixs.internal.vehicleLayout();
@@ -51,6 +55,14 @@ if isfile(file)
     egoText = ego;
     if isempty(ego), egoText = 'first vehicle'; end
     p.MaxVehicles = maxVehicles(blk, m.MaxVehicles, cfg, file);
+    missing = setdiff({'positionX', 'positionY', 'heading'}, L(logical(p.FieldMask), 1));
+    if p.SendPose && ~isempty(missing)
+        if compiling
+            error('FIXS:mask', 'FIXS block %s: "Pose input port" is on, but %s does not list %s in VehicleMessageField.', ...
+                blk, file, strjoin(missing, ', '));
+        end
+        note = sprintf('\nVehicleMessageField lacks %s', strjoin(missing, ', '));
+    end
 elseif compiling
     error('FIXS:mask', 'FIXS block %s: config file not found: %s\nSet "Config file" in the block dialog (a relative path is taken from the model''s folder).', blk, file);
 else
@@ -77,6 +89,23 @@ else
         error('FIXS:mask', 'FIXS block %s: "Max vehicles" must be auto or a positive integer, got "%s".', blk, s);
     end
 end
+end
+
+function setPosePort(blk, want)
+% Input 3 is an Inport only while the pose is sent; otherwise a constant feeds the same line.
+b = [blk '/pose'];
+if want == strcmp(get_param(b, 'BlockType'), 'Inport')
+    return;
+end
+pos = get_param(b, 'Position');
+delete_line(blk, 'pose/1', 'Core/3');
+delete_block(b);
+if want
+    add_block('built-in/Inport', b, 'Position', pos, 'Port', '3', 'PortDimensions', '4');
+else
+    add_block('built-in/Constant', b, 'Position', pos, 'Value', 'zeros(4,1)');
+end
+add_line(blk, 'pose/1', 'Core/3');
 end
 
 function k = pick(value, options)

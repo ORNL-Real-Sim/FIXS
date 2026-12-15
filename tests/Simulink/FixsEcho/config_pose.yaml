@@ -1,0 +1,30 @@
+# FIXS block test, pose input: the block plays the vehicle simulator (as CarMaker would),
+# so TrafficLayer places the SUMO ego at the pose the model sends (moveToXY).
+SimulationSetup:
+    EnableRealSim: true
+    EnableVerboseLog: false
+    SelectedTrafficSimulator: 'SUMO'
+    TrafficSimulatorIP: "127.0.0.1"
+    TrafficSimulatorPort: 1337
+    VehicleMessageField: [id, type, vehicleClass, speed, acceleration, positionX, positionY, positionZ, heading, linkId, laneId, speedDesired]
+    EnableExternalDynamics: false
+
+SumoSetup:
+    EnableAutoLaunch: false
+
+ApplicationSetup:
+    EnableApplicationLayer: false
+    VehicleSubscription:
+
+XilSetup:
+    EnableXil: true
+    VehicleSubscription:
+    -   type: ego
+        attribute: {id: ['ego'], radius: [0]}
+        ip: ['127.0.0.1']
+        port: [2555]
+
+# The ego id comes from the one subscription above.
+CarMakerSetup:
+    EnableCosimulation: true
+    EnableEgoSimulink: false

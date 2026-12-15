@@ -32,7 +32,8 @@ The folder holds `FIXS.slx` (the library), `FIXS.sldd` (the `FixsVehBus` and
 2. Double-click it and set **Config file**. A relative path is taken from the model's
    folder.
 3. Connect your vehicle's actual speed (m/s) and acceleration (m/s^2) to the two
-   inputs, and `speedCmd` to your vehicle's speed controller.
+   inputs, and `speedCmd` to your vehicle's speed controller. To send the ego's
+   position too, see *Ego pose* below.
 
 | Output | What it is |
 |---|---|
@@ -70,6 +71,29 @@ application.
   and *First-order lag of the command* need no vehicle model, which lets you run a
   co-simulation before yours is ready. The lag is a continuous block, so use a
   continuous solver.
+
+### Ego pose
+
+Turn on **Pose input port** (Vehicles tab) when your model computes the ego's motion
+and should place it in the traffic simulator, as CarMaker does. A third input, `pose`,
+appears:
+
+| Element | Unit |
+|---|---|
+| `x`, `y` | the vehicle's front bumper in the traffic network frame (m) |
+| `z` | height (m) |
+| `heading` | degrees clockwise from north (east is 90) |
+
+These are the units TrafficLayer sends and expects on the wire. From a CarMaker-style
+yaw (rad, counter-clockwise from east) the heading is `90 - yaw*180/pi`, wrapped to
+[0, 360).
+
+The block sends the pose under the ego id, even before TrafficLayer has sent the ego back.
+`VehicleMessageField` must list `positionX`, `positionY` and `heading`. TrafficLayer
+places the ego at the pose only when it hands the ego to a vehicle simulator:
+`CarMakerSetup.EnableCosimulation: true` and `EnableExternalDynamics: false`, with the
+ego named by `EgoSetup.Id` or by the only subscribed id. Otherwise it reads the speed alone, as before.
+`tests/Simulink/FixsEcho/config_pose.yaml` is an example.
 
 ### dSPACE
 
