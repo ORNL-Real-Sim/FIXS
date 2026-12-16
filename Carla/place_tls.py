@@ -16,6 +16,7 @@ Examples:
   python place_tls.py --map RP_Ver0529 --tl-table path/to/traffic_light_table.csv
 """
 import argparse
+import hashlib
 import os
 import subprocess
 import sys
@@ -58,7 +59,23 @@ def marker_fields(carla_root, name):
     return fields
 
 
-def tls_placed(carla_root, name, fingerprint=None):
+def gantry_table_for(tl_table):
+    """The mast-arm table beside a traffic-light table (tl_gantry.gantry_table_path)."""
+    return os.path.splitext(tl_table)[0] + "_gantry.csv"
+
+
+def table_digest(tl_table):
+    """Digest of the traffic-light table and its gantry table: what the heads and arms
+    in the saved level were placed from."""
+    h = hashlib.sha256()
+    for path in (tl_table, gantry_table_for(tl_table)):
+        if path and os.path.isfile(path):
+            with open(path, "rb") as fh:
+                h.update(fh.read())
+    return h.hexdigest()[:16]
+
+
+def tls_placed(carla_root, name, fingerprint=None, table=None):
     """True if this map's lights are already placed FROM THE SAME INPUTS.
 
     The marker records the fingerprint of the manifest + props it was written for. It
@@ -75,21 +92,30 @@ def tls_placed(carla_root, name, fingerprint=None):
 
     Callers that pass no fingerprint (nothing to compare against) still take the
     marker at face value.
+
+    `table` (table_digest) does the same for the traffic-light table: heads moved onto
+    mast arms change the table, and the signal sync matches heads by position, so a
+    level placed from an older table must be re-placed. A marker without a table line
+    predates gantries and counts as stale.
     """
     marker = tls_marker(carla_root, name)
     if not os.path.isfile(marker):
         return False
-    if not fingerprint:
+    if not fingerprint and not table:
         return True
     try:
         with open(marker, "r", encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except OSError:
         return True
-    stamped = [ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("fingerprint=")]
-    if not stamped:
+    fields = {ln.split("=", 1)[0]: ln.split("=", 1)[1].strip() for ln in lines if "=" in ln}
+    if table and fields.get("table") != table:
         return False
-    return stamped[0] == fingerprint
+    if not fingerprint:
+        return True
+    if "fingerprint" not in fields:
+        return False
+    return fields["fingerprint"] == fingerprint
 
 
 def resolve_props(carla_root, ue4_root, bundle_dirs=(), props_dir=None,
@@ -154,7 +180,8 @@ def place_tls(name, tl_table, carla_root=None, ue4_root=None, force=False,
     except props.ManifestError as exc:
         sys.exit(f"[props] {exc}")
 
-    if tls_placed(carla_root, name, fingerprint) and not force:
+    table = table_digest(tl_table)
+    if tls_placed(carla_root, name, fingerprint, table=table) and not force:
         print(f"[tls] traffic lights already placed for '{name}' (marker present).")
         return 0
 
@@ -167,6 +194,11 @@ def place_tls(name, tl_table, carla_root=None, ue4_root=None, force=False,
     proc_env["SUMO_TLS_TABLE_PATH"] = os.path.abspath(tl_table)
     proc_env["SUMO_TLS_MAP_PATH"] = content_map_path(name)
     proc_env.update(props.placer_env(settings))
+    gantry_csv = gantry_table_for(tl_table)
+    proc_env.pop("FIXS_TL_GANTRY_TABLE", None)
+    if os.path.isfile(gantry_csv):
+        proc_env["FIXS_TL_GANTRY_TABLE"] = os.path.abspath(gantry_csv)
+        print(f"[tls] mast arms from {gantry_csv}")
 
     umap = import_map.cooked_map_path(carla_root, name)
     before = os.path.getmtime(umap) if os.path.isfile(umap) else None
@@ -184,6 +216,7 @@ def place_tls(name, tl_table, carla_root=None, ue4_root=None, force=False,
                  f"check the editor log. Traffic lights were NOT placed.")
     with open(tls_marker(carla_root, name), "w", encoding="utf-8") as f:
         f.write("placed\n")
+        f.write(f"table={table}\n")
         if fingerprint:
             # What it was placed FROM, so a later manifest edit is detectable.
             f.write(f"fingerprint={fingerprint}\n")

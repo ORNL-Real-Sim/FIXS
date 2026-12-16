@@ -19,6 +19,8 @@ Carla/                        <- self-contained co-sim component (shipped in the
     unreal_placing_tls.py     spawns BP_TrafficLight actors from the table
   utils/                      <- co-sim helpers (kept inside Carla/ so it ships self-contained)
     extract_sumo_tls_as_table.py   generate traffic_light_table.csv from a SUMO net
+    tl_gantry.py                   one mast arm per signalized approach (heads on the arm)
+    tl_gantry_carla_preview.py     draw / photograph the gantries in a running CARLA map
     trafficlight_helper.py         SUMO<->CARLA<->Unreal coordinate transforms
     unreal_remove_tl.py            remove placed TL actors
   run_cosim.py                cross-platform launcher (Windows/Linux) - the entry point
@@ -389,6 +391,21 @@ it ships one, else the map library's shared one, which `place_tls.py` fetches in
 
 A re-import wipes the map's content (and the marker), so the lights are re-placed
 automatically on the next run.
+
+**Mast arms.** The generated table puts each approach's heads on one single-post
+mast arm (`utils/tl_gantry.py`): heads slide along their road onto a line across it
+and face back up their lane; the post stands at the first curb on the driver's
+right. The arms go to `tl_table_gantry.csv` beside the table, and `place_tls.py`
+spawns them (post, arm, a hanger per head; visual only, no collision). The marker
+records the table it was placed from, so a changed table re-places on the next run;
+a cached table from before mast arms is regenerated once. `--no-gantry` on
+`extract_sumo_tls_as_table.py` keeps the old layout. To review a map:
+
+```bash
+python Carla/utils/tl_gantry.py --net path/to/map.net.xml          # summary, flagged arms
+python Carla/utils/tl_gantry_carla_preview.py --net path/to/map.net.xml \
+       --out-dir shots --junctions all --no-draw                     # photos of the placed arms
+```
 
 ## One-click: run_cosim does it all, idempotently
 

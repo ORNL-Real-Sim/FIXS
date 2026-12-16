@@ -263,28 +263,44 @@ def parse_sumo_tls_from_netxml(
 
     return traffic_light_groups, junction_shapes
 
+TABLE_COLUMNS = ['junction_id', 'link_id', 'x', 'y', 'z', 'heading']
+# Bump when a generated table would change for the same net: cached tables are then
+# regenerated (run_cosim.resolve_tl_table) and maps re-placed.
+GENERATOR_VERSION = "gantry-1"
+
+
 def tls_groups_to_df(traffic_light_groups):
     data = []
+    gantry = False
     for junction_id, group in traffic_light_groups.items():
         for link_id, link in group.traffic_lights.items():
             for tls in link:
-                data.append({
+                row = {
                     'junction_id': junction_id,
                     'link_id': link_id,
                     'x': tls.x,
                     'y': tls.y,
                     'z': tls.z,
                     'heading': tls.heading,
-                })
-    return pd.DataFrame(data, columns=['junction_id', 'link_id', 'x', 'y', 'z', 'heading'])
+                }
+                if hasattr(tls, 'approach_id'):
+                    row['approach_id'] = tls.approach_id
+                    gantry = True
+                data.append(row)
+    # approach_id goes last: the C++ sync reads the first six columns by position.
+    return pd.DataFrame(data, columns=TABLE_COLUMNS + (['approach_id'] if gantry else []))
 
 
 def generate_table(net_file, out_csv, offset_forward=0.0, apply_linkwise_offset=True,
-                   extend_back=50.0, default_lane_width=3.2):
+                   extend_back=50.0, default_lane_width=3.2, gantry=True):
     """Parse the SUMO net and write a traffic_light_table.csv to `out_csv`; returns
     out_csv. Pure-XML parse (ElementTree) - needs pandas/shapely but NOT SUMO
     installed. This is what run_cosim calls to derive the table from the net when
-    no CSV is committed."""
+    no CSV is committed.
+
+    With `gantry`, heads sit on one mast arm per approach (tl_gantry.py) and the
+    arms are written to tl_gantry.gantry_table_path(out_csv) for the placer."""
+    import tl_gantry
     groups, _ = parse_sumo_tls_from_netxml(
         net_file, offset_forward=offset_forward,
         apply_linkwise_offset=apply_linkwise_offset,
@@ -292,6 +308,12 @@ def generate_table(net_file, out_csv, offset_forward=0.0, apply_linkwise_offset=
     out_dir = os.path.dirname(os.path.abspath(out_csv))
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
+    gantry_csv = tl_gantry.gantry_table_path(out_csv)
+    if gantry:
+        tl_gantry.write_gantry_table(tl_gantry.apply(groups, net_file), gantry_csv)
+    elif os.path.isfile(gantry_csv):
+        # A stale gantry table would make the placer build arms for heads it no longer moved.
+        os.remove(gantry_csv)
     tls_groups_to_df(groups).to_csv(out_csv, index=False)
     return out_csv
 
@@ -306,12 +328,15 @@ def main():
     ap.add_argument("--extend-back", type=float, default=50.0)
     ap.add_argument("--default-lane-width", type=float, default=3.2)
     ap.add_argument("--no-linkwise-offset", action="store_true")
+    ap.add_argument("--no-gantry", action="store_true",
+                    help="leave heads where the net puts them; no mast arms")
     args = ap.parse_args()
     out = generate_table(args.net_file, args.out,
                          offset_forward=args.offset_forward,
                          apply_linkwise_offset=not args.no_linkwise_offset,
                          extend_back=args.extend_back,
-                         default_lane_width=args.default_lane_width)
+                         default_lane_width=args.default_lane_width,
+                         gantry=not args.no_gantry)
     print(f"[gen-tls] wrote {out}")
 
 
