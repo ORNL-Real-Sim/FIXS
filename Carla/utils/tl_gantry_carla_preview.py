@@ -153,6 +153,10 @@ def main():
     client = carla.Client(args.host, args.port); client.set_timeout(120.0)
     # A reload clears debug lines left by an earlier preview.
     world = client.reload_world() if args.reload else client.get_world()
+    try:
+        world.wait_for_tick(10.0)  # a new client's actor list is empty until its first snapshot
+    except RuntimeError:
+        pass  # nobody is ticking a synchronous world; read what there is
     tls = list(world.get_actors().filter("traffic.traffic_light*"))
     print(f"[preview] map {world.get_map().name}: {len(tls)} traffic-light actors")
     # A map placed before gantries has heads where the net puts them; one placed with
