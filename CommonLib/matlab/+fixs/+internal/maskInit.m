@@ -42,13 +42,13 @@ if ~isLibrary(blk)
 end
 
 % Defaults that let the block draw and load before a config is readable.
-L = fixs.internal.vehicleLayout();
+[L, nMax] = fixs.internal.vehicleLayout();
 p.FieldMask = ones(1, size(L, 1));
 p.IP = '127.0.0.1';
 p.Port = 0;
 p.MaxVehicles = 1;
 p.NumEgo = 1;
-p.EgoId = zeros(fixs.internal.maxStringLength(), 1, 'uint8');
+p.EgoId = zeros(nMax, 1, 'uint8');
 p.EgoIdLength = 0;
 egoText = '?';
 note = '';
@@ -63,11 +63,11 @@ if isfile(file)
     ids = cfg.EgoIds;
     if isempty(ids), ids = {''}; end   % no id: the first vehicle received is the ego
     p.NumEgo = numel(ids);
-    p.EgoId = zeros(fixs.internal.maxStringLength(), p.NumEgo, 'uint8');
+    p.EgoId = zeros(nMax, p.NumEgo, 'uint8');
     p.EgoIdLength = zeros(1, p.NumEgo);
     for k = 1:p.NumEgo
-        if numel(ids{k}) > fixs.internal.maxStringLength()
-            error('FIXS:mask', 'FIXS block %s: ego id "%s" is longer than %d characters.', blk, ids{k}, fixs.internal.maxStringLength());
+        if numel(ids{k}) > nMax
+            error('FIXS:mask', 'FIXS block %s: ego id "%s" is longer than %d characters.', blk, ids{k}, nMax);
         end
         p.EgoId(1:numel(ids{k}), k) = uint8(ids{k});
         p.EgoIdLength(k) = numel(ids{k});
@@ -111,7 +111,7 @@ end
 
 % One message holds every subscribed vehicle at the longest strings TrafficLayer may send.
 p.Capacity = 9 + p.MaxVehicles * fixs.internal.recordSizeMax(p.FieldMask, 255);
-p.TxSize = max(1024, 9 + p.NumEgo * fixs.internal.recordSizeMax(p.FieldMask, fixs.internal.maxStringLength()));
+p.TxSize = max(1024, 9 + p.NumEgo * fixs.internal.recordSizeMax(p.FieldMask, nMax));
 egoLabel = 'ego';
 if p.NumEgo > 1, egoLabel = 'egos'; end
 p.Icon = sprintf('FIXS %s\n%s\n%s: %s\ntraffic vehicles: %d%s', fixs.version(), ...

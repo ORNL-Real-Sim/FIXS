@@ -1,8 +1,7 @@
 function [buf, pos] = encodeVehicle(buf, pos, v, mask)
 %ENCODEVEHICLE Write the masked fields of vehicle struct v into buf starting at pos.
 %   Returns the index after the last byte written. buf must be large enough.
-L = fixs.internal.vehicleLayout();
-nMax = fixs.internal.maxStringLength();
+[L, nMax] = fixs.internal.vehicleLayout();
 coder.unroll();
 for k = 1:size(L, 1)
     if mask(k)

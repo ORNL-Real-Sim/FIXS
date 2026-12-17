@@ -1,8 +1,7 @@
 function [v, ok] = decodeVehicle(v, buf, pos, last, mask)
 %DECODEVEHICLE Fill vehicle struct v from the record body buf(pos:last).
 %   mask(k) = 1 when layout field k is on the wire. ok = false if the body is too short.
-L = fixs.internal.vehicleLayout();
-nMax = fixs.internal.maxStringLength();
+[L, nMax] = fixs.internal.vehicleLayout();
 ok = true;
 coder.unroll();
 for k = 1:size(L, 1)
