@@ -26,7 +26,10 @@ function [VehicleMessageFieldDefInputVec, VehDataBus, TrafficLayerIP, TrafficLay
 	%speedLimitNext, speedLimitChangeDistance, linkIdNext, grade, activeLaneChange]
 
     if ~isfield(Config.SimulationSetup, 'VehicleMessageField')
+        % TrafficLayer's default (ConfigHelper.cpp): all but vehicleClass and accelerationDesired.
+        % Its lightIndicators lies past these 29 and is skipped with the rest of the record.
         VehicleMessageFieldDefInputVec = ones(1, 29);
+        VehicleMessageFieldDefInputVec([3 15]) = 0;
     else
         for i = 1:numel(Config.SimulationSetup.VehicleMessageField)
             %     curMsgId = ;

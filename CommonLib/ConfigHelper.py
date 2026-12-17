@@ -32,6 +32,14 @@ VIEW_OVERLAY = ("signal", "speed", "pedals", "advisory")
 PLOT_MEASURED = ("steerAngle", "throttle", "brake")
 #: PlotSetup.Plots[].Panels: prefix of a series an in-process controller supplies with fixs.plot.put().
 PLOT_APP_PREFIX = "app."
+#: SimulationSetup.VehicleMessageField when the key is absent; the same list as ConfigHelper.cpp,
+#: since TrafficLayer packs these and a client reading a different list misreads every record.
+DEFAULT_VEHICLE_MESSAGE_FIELD = [
+    "id", "type", "speed", "positionX", "positionY", "positionZ", "heading", "color", "linkId",
+    "laneId", "distanceTravel", "acceleration", "speedDesired", "hasPrecedingVehicle",
+    "precedingVehicleId", "precedingVehicleDistance", "precedingVehicleSpeed", "signalLightDistance",
+    "signalLightColor", "speedLimit", "speedLimitNext", "speedLimitChangeDistance", "linkIdNext",
+    "grade", "activeLaneChange", "signalLightId", "signalLightHeadId", "lightIndicators"]
 
 
 def parseEgoColor(value):
@@ -92,7 +100,7 @@ class ConfigHelper:
         # SimulationModeParameter; see doc/ConfigSetup.md for the mapping.
         self.simulation_setup["WarmUpUntilEgoEntry"] = self.parserFlag(simulation_node, "WarmUpUntilEgoEntry", False)
         self.simulation_setup["WarmUpTime"] = self.parserDouble(simulation_node, "WarmUpTime", 0)
-        self.simulation_setup["VehicleMessageField"] = self.parserStringVector(simulation_node, "VehicleMessageField", ["id", "type", "speed", "positionX", "positionY"])
+        self.simulation_setup["VehicleMessageField"] = self.parserStringVector(simulation_node, "VehicleMessageField", list(DEFAULT_VEHICLE_MESSAGE_FIELD))
         # Sumo Setup
         sumo_node = config.get("SumoSetup", {})
         self.Sumo_setup["SpeedMode"] = sumo_node.get("SpeedMode", 0)
