@@ -287,6 +287,17 @@ if exist "%SOURCE_PATH%\CommonLib\templates" (
     echo   - CommonLib\templates
     xcopy /Y /E /I "%SOURCE_PATH%\CommonLib\templates" "%RELEASE_PATH%\CommonLib\templates" >nul
 )
+REM ...and the FIXS Simulink block: the library, its bus dictionary and the +fixs code
+REM it runs. Named files, not the folder, so tools\ and src\ stay out of the release;
+REM its fixs_socket.mexw64 is built straight into build\CommonLib\matlab by step 6.
+if exist "%SOURCE_PATH%\CommonLib\matlab\FIXS.slx" (
+    echo   - CommonLib\matlab
+    if not exist "%RELEASE_PATH%\CommonLib\matlab" mkdir "%RELEASE_PATH%\CommonLib\matlab"
+    for %%f in (FIXS.slx FIXS.sldd slblocks.m README.md) do (
+        copy /Y "%SOURCE_PATH%\CommonLib\matlab\%%f" "%RELEASE_PATH%\CommonLib\matlab\" >nul
+    )
+    xcopy /Y /E /I "%SOURCE_PATH%\CommonLib\matlab\+fixs" "%RELEASE_PATH%\CommonLib\matlab\+fixs" >nul
+)
 REM Drop the compiled caches /E picked up. Swept once over CommonLib rather than
 REM inside the loop above: a `for /d /r` nested in a `for /d` does not fire, and
 REM it silently shipped the .pyc files when it was written that way.

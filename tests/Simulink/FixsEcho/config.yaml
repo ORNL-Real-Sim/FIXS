@@ -1,0 +1,27 @@
+# FIXS block test: SUMO drives one ego around the SimpleEchoClient loop; the Simulink
+# model closes the loop with the FIXS block alone (no vehicle model needed).
+SimulationSetup:
+    EnableRealSim: true
+    EnableVerboseLog: false
+    SelectedTrafficSimulator: 'SUMO'
+    TrafficSimulatorIP: "127.0.0.1"
+    TrafficSimulatorPort: 1337
+    VehicleMessageField: [id, type, vehicleClass, speed, acceleration, positionX, positionY, heading, linkId, laneId, speedDesired, accelerationDesired]
+    # SUMO takes the ego's speed from the speedDesired the model sends back.
+    EnableExternalDynamics: true
+
+SumoSetup:
+    EnableAutoLaunch: false
+
+ApplicationSetup:
+    EnableApplicationLayer: false
+    VehicleSubscription:
+
+XilSetup:
+    EnableXil: true
+    # By id with radius 0: the block's "Max vehicles: auto" resolves to 1.
+    VehicleSubscription:
+    -   type: ego
+        attribute: {id: ['ego'], radius: [0]}
+        ip: ['127.0.0.1']
+        port: [2555]

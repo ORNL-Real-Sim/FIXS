@@ -4651,9 +4651,10 @@ def build_parser():
     # untouched and has no flag list to keep in sync (#313).
     # ------------------------------------------------------------------ #
     ap.add_argument("--setup", nargs="?", const="carla", default=None,
-                    metavar="TARGET", choices=["carla"],
+                    metavar="TARGET", choices=["carla", "matlab"],
                     help="configure a simulator on this machine and exit "
-                         "(default and only target today: carla)")
+                         "(carla, the default; matlab: put the FIXS Simulink "
+                         "block on MATLAB's path)")
     ap.add_argument("--import-map", dest="import_map", nargs="?", const="",
                     default=None, metavar="MAP",
                     help="install a map from the map library and exit. With no MAP, "
@@ -4794,6 +4795,8 @@ def main():
     # exists to BUILD the env, so running it under the env it is about to create is
     # backwards, and a config pointing at a broken interpreter could never be
     # repaired from the front door.
+    if args.setup == "matlab":
+        return env.setup_matlab()
     if args.setup is not None:
         return env.run_setup()
     if args.add_app:

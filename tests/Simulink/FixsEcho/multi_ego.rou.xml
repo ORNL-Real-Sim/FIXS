@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- Three egos on the SimpleEchoClient loop, each starting on a different side. -->
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+    <!-- sigma 0: the vehicle model drives the ego, so SUMO adds no random driver of its own.
+         A different acceleration per ego shows each one is driven by its own record. -->
+    <vType id="car" vClass="passenger" length="5.0" minGap="2.5" maxSpeed="20.0" accel="2.6" decel="4.5" sigma="0"/>
+    <vType id="car2" vClass="passenger" length="5.0" minGap="2.5" maxSpeed="20.0" accel="2.0" decel="4.5" sigma="0"/>
+    <vType id="car3" vClass="passenger" length="5.0" minGap="2.5" maxSpeed="20.0" accel="1.5" decel="4.5" sigma="0"/>
+    <route id="loop_b" edges="bottom corner_br right corner_tr top corner_tl left corner_bl" repeat="100"/>
+    <route id="loop_r" edges="right corner_tr top corner_tl left corner_bl bottom corner_br" repeat="100"/>
+    <route id="loop_t" edges="top corner_tl left corner_bl bottom corner_br right corner_tr" repeat="100"/>
+    <vehicle id="ego" type="car" route="loop_b" depart="0" color="1,0,0"/>
+    <vehicle id="ego2" type="car2" route="loop_r" depart="0" color="0,0.6,0"/>
+    <vehicle id="ego3" type="car3" route="loop_t" depart="0" color="0,0,1"/>
+</routes>

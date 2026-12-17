@@ -1732,6 +1732,56 @@ def update_python():
     return 0
 
 
+def matlab_path_with(folder, current):
+    """MATLABPATH with `folder` first and every other FIXS library folder dropped.
+
+    Other entries are kept in order. A FIXS folder is one holding FIXS.slx, or a
+    CommonLib/matlab folder that no longer exists (a deleted checkout).
+    """
+    def is_fixs(p):
+        p = os.path.expandvars(p)
+        if os.path.isfile(os.path.join(p, "FIXS.slx")):
+            return True
+        tail = os.path.normpath(p).lower().replace("\\", "/")
+        return tail.endswith("commonlib/matlab") and not os.path.isdir(p)
+    keep = [p for p in current.split(os.pathsep) if p.strip() and not is_fixs(p)]
+    return os.pathsep.join([folder] + keep)
+
+
+def setup_matlab():
+    """Put this FIXS's Simulink block on the path of every MATLAB this user starts.
+
+    Sets the user's MATLABPATH environment variable, which MATLAB reads at start-up,
+    so neither MATLAB nor any model needs changing. Run it again from another FIXS
+    to switch to that one.
+    """
+    folder = os.path.join(fixs_paths.fixs_root(HERE), "CommonLib", "matlab")
+    if not os.path.isfile(os.path.join(folder, "FIXS.slx")):
+        print(f"[setup] no FIXS Simulink library in {folder}")
+        return 1
+    if platform.system() != "Windows":
+        print("[setup] add this line to your shell profile, then restart MATLAB:\n"
+              f'    export MATLABPATH="{folder}${{MATLABPATH:+:$MATLABPATH}}"')
+        return 0
+    import ctypes
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0,
+                        winreg.KEY_READ | winreg.KEY_WRITE) as key:
+        try:
+            current, kind = winreg.QueryValueEx(key, "MATLABPATH")
+        except FileNotFoundError:
+            current, kind = "", winreg.REG_EXPAND_SZ
+        value = matlab_path_with(folder, current)
+        winreg.SetValueEx(key, "MATLABPATH", 0, kind, value)
+    # WM_SETTINGCHANGE, so programs started from now on (Explorer, new shells) see it.
+    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "Environment", 2, 5000, None)
+    print(f"[setup] MATLABPATH = {value}\n"
+          "[setup] Every MATLAB started from now on finds FIXS in the Simulink Library Browser.\n"
+          "[setup] In a MATLAB that is already open, run this once instead of restarting:\n"
+          f"    addpath('{folder}')")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Configure which CARLA run_cosim.py uses.")
     ap.add_argument("--show", action="store_true", help="print the current config and exit")
