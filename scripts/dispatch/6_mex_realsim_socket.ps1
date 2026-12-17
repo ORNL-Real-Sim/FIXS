@@ -226,6 +226,8 @@ if ($LASTEXITCODE -ne 0) {
     $BuildResult = 1
 } else {
     Write-Host "fixs_socket MEX built: $FixsOutDir\fixs_socket.mexw64"
+    # Also next to the source library, which is what --setup matlab puts on a checkout's path.
+    Copy-Item -Path (Join-Path $FixsOutDir 'fixs_socket.mexw64') -Destination (Join-Path $SourceDir 'matlab') -Force
     if ($UseLogging) { '===> fixs_socket.mexw64 build SUCCESS' | Out-File -FilePath $LogSummary -Append -Encoding UTF8 }
 }
 

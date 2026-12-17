@@ -46,7 +46,7 @@ classdef TestFixsCodec < matlab.unittest.TestCase
             [ego, traffic, st] = d(padTo(msg, 4096), numel(msg), 3, 0);
             tc.verifyEqual(st.nVeh, 3);
             tc.verifyEqual(st.newData, 1);
-            tc.verifyEqual(st.egoInNetwork, 1);
+            tc.verifyEqual(st.nEgoInNetwork, 1);
             tc.verifyEqual(ego.speed, 2, 'AbsTol', 1e-6);
             tc.verifyEqual(traffic(3).speed, 3, 'AbsTol', 1e-6);
             tc.verifyEqual(traffic(4).idLength, 0);
@@ -114,7 +114,7 @@ classdef TestFixsCodec < matlab.unittest.TestCase
             d(m1, numel(m1), 3, 0);
             m0 = message(mask, {});
             [~, ~, st] = d(m0, numel(m0), 3, 0);
-            tc.verifyEqual(st.egoInNetwork, 0);
+            tc.verifyEqual(st.nEgoInNetwork, 0);
             tc.verifyEqual(st.nVeh, 0);
         end
 
@@ -153,15 +153,68 @@ classdef TestFixsCodec < matlab.unittest.TestCase
             [bytes, n] = p(fixs.internal.emptyVehicle(), 7, 0, 1, [120.5; -3.25; 0.5; 270]);
             d = depack(mask, 'egoCm', 1, 1e5);
             [ego, ~, st] = d(bytes, n, 3, 0);
-            tc.verifyEqual(st.egoInNetwork, 1);
+            tc.verifyEqual(st.nEgoInNetwork, 1);
             tc.verifyEqual([ego.positionX ego.positionY ego.positionZ ego.heading], [120.5 -3.25 0.5 270], 'AbsTol', 1e-4);
             tc.verifyEqual([ego.speed ego.speedDesired], [7 7], 'AbsTol', 1e-6);
+        end
+
+        function egosComeOutInTheOrderOfTheirIds(tc)
+            mask = ones(1, 37);
+            msg = message(mask, {sampleVehicle('a', 1), sampleVehicle('x', 2), sampleVehicle('b', 3)});
+            d = depack(mask, {'b', 'a', 'c'}, 5, 1e5);
+            [ego, ~, st, egoIn] = d(msg, numel(msg), 3, 0);
+            tc.verifyEqual([ego.speed]', [3; 1; 0], 'AbsTol', 1e-6);
+            tc.verifyEqual(egoIn, [1; 1; 0]);
+            tc.verifyEqual(st.nEgoInNetwork, 2);
+        end
+
+        function packSendsOneRecordPerEgo(tc)
+            L = fixs.internal.vehicleLayout();
+            mask = double(ismember(L(:, 1)', {'id', 'speed', 'speedDesired', 'acceleration'}));
+            [id, n] = ids({'a', 'b'});
+            p = fixs.Pack('FieldMask', mask, 'EgoId', id, 'EgoIdLength', n);
+            egos = [sampleVehicle('a', 0); sampleVehicle('b', 0)];
+            [bytes, nb] = p(egos, [4; 6], [0.5; -0.5], 1, zeros(4, 1));
+            d = depack(mask, {'a', 'b'}, 2, 1e5);
+            [ego, ~, st] = d(bytes, nb, 3, 0);
+            tc.verifyEqual(st.nVeh, 2);
+            tc.verifyEqual([ego.speedDesired]', [4; 6], 'AbsTol', 1e-6);
+            tc.verifyEqual([ego.acceleration]', [0.5; -0.5], 'AbsTol', 1e-6);
+            q = fixs.Pack('FieldMask', mask, 'EgoId', id, 'EgoIdLength', n);
+            tc.verifyError(@() q(egos, [4; 6; 8], [0; 0; 0], 1, zeros(4, 1)), 'FIXS:egoCount');
+        end
+
+        function speedCommandHoldsEgosNotYetInTheNetwork(tc)
+            sc = fixs.SpeedCommand('InitialSpeed', 3, 'NumEgo', 2);
+            st = struct('connected', 1, 'simState', 1, 'trafficTime', 1, 'nEgoInNetwork', 1);
+            egos = [sampleVehicle('a', 0); sampleVehicle('b', 0)];
+            egos(1).speedDesired = 12;
+            egos(1).acceleration = 2;
+            egos(2).speedDesired = 15;
+            [v, a] = sc(st, egos, [1; 0]);
+            tc.verifyEqual(v, [12; 3]);
+            tc.verifyEqual(a, [2; 0]);
+        end
+
+        function speedCommandLeadsByThePlannedAcceleration(tc)
+            % accelCmd is the planned acceleration; speedCmd = desired + lead * accelCmd, never below 0
+            sc = fixs.SpeedCommand('LeadTime', 0.5, 'NumEgo', 2);
+            st = struct('connected', 1, 'simState', 1, 'trafficTime', 1, 'nEgoInNetwork', 2);
+            egos = [sampleVehicle('a', 0); sampleVehicle('b', 0)];
+            egos(1).speedDesired = 10; egos(1).acceleration = 2.6;
+            egos(2).speedDesired = 0.5; egos(2).acceleration = -4.5;
+            [v, a] = sc(st, egos, [1; 1]);
+            tc.verifyEqual(v, [11.3; 0], 'AbsTol', 1e-6);
+            tc.verifyEqual(a, [2.6; -4.5], 'AbsTol', 1e-6);
+            st.connected = 0;
+            [v, a] = sc(st, egos, [1; 1]);
+            tc.verifyEqual([v a], zeros(2, 2));
         end
 
         function configEgoOnlyIsOneVehicle(tc)
             cfg = fixs.internal.readConfig(echoConfig('config_ego_only.yaml'));
             tc.verifyEqual(cfg.AutoVehicles, 1);
-            tc.verifyEqual(cfg.EgoId, 'ego');
+            tc.verifyEqual(cfg.EgoIds, {'ego'});
             tc.verifyEqual(cfg.Port, 2444);
             L = fixs.internal.vehicleLayout();
             tc.verifyEqual(L(cfg.FieldMask == 1, 1)', {'id', 'type', 'vehicleClass', 'speed', 'acceleration', 'speedDesired'});
@@ -217,11 +270,21 @@ end
 msg = [uint8(1); typecast(single(42.5), 'uint8')'; typecast(uint32(9 + numel(body)), 'uint8')'; body];
 end
 
-function d = depack(mask, egoId, maxVeh, capacity)
-id = zeros(50, 1, 'uint8');
-id(1:numel(egoId)) = uint8(egoId);
+function d = depack(mask, egoIds, maxVeh, capacity)
+[id, n] = ids(egoIds);
 d = fixs.Depack('FieldMask', mask, 'MaxVehicles', maxVeh, 'EgoId', id, ...
-    'EgoIdLength', numel(egoId), 'Capacity', capacity);
+    'EgoIdLength', n, 'Capacity', capacity);
+end
+
+function [id, n] = ids(names)
+% One column per ego id, as the block passes them.
+names = cellstr(names);
+id = zeros(50, numel(names), 'uint8');
+n = zeros(1, numel(names));
+for k = 1:numel(names)
+    id(1:numel(names{k}), k) = uint8(names{k});
+    n(k) = numel(names{k});
+end
 end
 
 function b = padTo(b, n)

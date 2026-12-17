@@ -2,7 +2,7 @@ function cfg = readConfig(file)
 %READCONFIG What the FIXS block needs from config.yaml.
 %   cfg.FieldMask    1xN, 1 per vehicleLayout() field in SimulationSetup.VehicleMessageField
 %   cfg.IP, cfg.Port the subscription this client connects to (XilSetup, else ApplicationSetup)
-%   cfg.EgoId        first id of that subscription ('' if none)
+%   cfg.EgoIds       the ids of that subscription, in file order ({} if none)
 %   cfg.AutoVehicles vehicles per step when the subscription is by id only (radius 0), else NaN
 %   cfg.Section      'XilSetup' or 'ApplicationSetup'
 y = fixs.internal.readYaml(file);
@@ -50,10 +50,7 @@ if isnan(cfg.Port)
 end
 attr = getField(sub, 'attribute', struct());
 ids = asCellstr(getField(attr, 'id', {}));
-cfg.EgoId = '';
-if ~isempty(ids)
-    cfg.EgoId = ids{1};
-end
+cfg.EgoIds = ids(:)';
 radius = cell2mat(cellfun(@double, asCell(getField(attr, 'radius', {0})), 'UniformOutput', false));
 byIdOnly = ~isempty(ids) && all(radius == 0) && ~isfield(attr, 'all') ...
     && ismember(lower(firstString(getField(sub, 'type', 'ego'))), {'ego', 'vehicle'});

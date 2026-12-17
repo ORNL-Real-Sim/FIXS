@@ -8,7 +8,7 @@ addpath(fullfile(here, '..', '..', '..', 'CommonLib', 'matlab'));
 work = tempname;
 mkdir(work);
 copyfile(fullfile(here, 'fixs_echo.slx'), work);
-copyfile(fullfile(here, 'config.yaml'), work);
+copyfile(fullfile(here, '*.yaml'), work);
 old = cd(work);
 restore = onCleanup(@() cd(old));
 
@@ -20,7 +20,6 @@ end
 
 mdl = 'fixs_echo';
 load_system(fullfile(work, [mdl '.slx']));
-set_param(mdl, 'PreLoadFcn', '');
 blk = [mdl '/FIXS'];
 switch what
     case 'codegen'
@@ -31,7 +30,7 @@ switch what
             set_param([blk '/Core/' b{1}], 'SimulateUsing', 'Code generation');
         end
     case 'dspace'
-        set_param(blk, 'Transport', 'dSPACE (ConfigurationDesk TCP)');
+        set_param(blk, 'Transport', 'dSPACE real-time (ConfigurationDesk TCP)');
         set_param(mdl, 'InitFcn', ['if any(exist(''dsmpb_private'', ''file'') ~= 0), ' ...
             'dsmpb_private(''dsmpb_mdlclblib'', ''Init'', bdroot); end']);
 end

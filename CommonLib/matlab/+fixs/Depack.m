@@ -1,14 +1,15 @@
 classdef Depack < matlab.System
-    %DEPACK Turn the TrafficLayer byte stream into the ego, a traffic array and a status bus.
+    %DEPACK Turn the TrafficLayer byte stream into the egos, a traffic array and a status bus.
     %   The input may be a whole message (host socket) or any slice of the TCP stream
     %   (dSPACE): messages are reassembled here, so both transports share this code.
+    %   Ego k is the vehicle whose id is column k of EgoId; it holds its last record while absent.
     %   Vehicle records that do not fit Capacity or MaxVehicles are counted in nDropped.
 
     properties (Nontunable)
         FieldMask = ones(1, 37);             % 1 per vehicleLayout() field on the wire
         MaxVehicles = 1;                     % rows of the traffic output
-        EgoId = zeros(50, 1, 'uint8');       % ego vehicle id; empty means the first vehicle
-        EgoIdLength = 0;
+        EgoId = zeros(50, 1, 'uint8');       % one column per ego id
+        EgoIdLength = 0;                     % per ego; 0 (one ego only) takes the first vehicle
         Capacity = 4096;                     % bytes of one reassembled message
     end
 
@@ -35,7 +36,7 @@ classdef Depack < matlab.System
             resetAll(obj);
         end
 
-        function [ego, traffic, status] = stepImpl(obj, bytes, n, connState, droppedUpstream)
+        function [ego, traffic, status, egoIn] = stepImpl(obj, bytes, n, connState, droppedUpstream)
             connected = abs(double(connState) - 3) < 1e-5;
             newData = false;
             if ~connected
@@ -55,27 +56,29 @@ classdef Depack < matlab.System
             end
             obj.connected = connected;
             ego = obj.ego;
+            egoIn = double(obj.egoIn);
             traffic = obj.traffic;
             status = struct('connected', double(connected), 'connectionState', double(connState), ...
                 'simState', obj.simState, 'trafficTime', obj.tTraffic, 'nVeh', obj.nVeh, ...
-                'egoInNetwork', double(obj.egoIn), 'newData', double(newData), ...
+                'nEgoInNetwork', sum(double(obj.egoIn)), 'newData', double(newData), ...
                 'nDropped', obj.nDropped + double(droppedUpstream));
         end
 
-        function [s1, s2, s3] = getOutputSizeImpl(obj)
-            s1 = [1 1]; s2 = [obj.MaxVehicles 1]; s3 = [1 1];
+        function [s1, s2, s3, s4] = getOutputSizeImpl(obj)
+            n = numel(obj.EgoIdLength);
+            s1 = [n 1]; s2 = [obj.MaxVehicles 1]; s3 = [1 1]; s4 = [n 1];
         end
 
-        function [d1, d2, d3] = getOutputDataTypeImpl(~)
-            d1 = 'FixsVehBus'; d2 = 'FixsVehBus'; d3 = 'FixsStatusBus';
+        function [d1, d2, d3, d4] = getOutputDataTypeImpl(~)
+            d1 = 'FixsVehBus'; d2 = 'FixsVehBus'; d3 = 'FixsStatusBus'; d4 = 'double';
         end
 
-        function [f1, f2, f3] = isOutputFixedSizeImpl(~)
-            f1 = true; f2 = true; f3 = true;
+        function [f1, f2, f3, f4] = isOutputFixedSizeImpl(~)
+            f1 = true; f2 = true; f3 = true; f4 = true;
         end
 
-        function [c1, c2, c3] = isOutputComplexImpl(~)
-            c1 = false; c2 = false; c3 = false;
+        function [c1, c2, c3, c4] = isOutputComplexImpl(~)
+            c1 = false; c2 = false; c3 = false; c4 = false;
         end
 
         function n = getNumInputsImpl(~)
@@ -87,9 +90,9 @@ classdef Depack < matlab.System
         function resetAll(obj)
             obj.hk = 0; obj.rk = 0; obj.phase = 0;
             obj.remaining = 0; obj.stored = 0; obj.bodyLeft = 0; obj.keep = false;
-            obj.ego = fixs.internal.emptyVehicle();
+            obj.ego = repmat(fixs.internal.emptyVehicle(), numel(obj.EgoIdLength), 1);
             obj.traffic = repmat(fixs.internal.emptyVehicle(), obj.MaxVehicles, 1);
-            obj.nVeh = 0; obj.simState = 0; obj.tTraffic = 0; obj.egoIn = false;
+            obj.nVeh = 0; obj.simState = 0; obj.tTraffic = 0; obj.egoIn = false(numel(obj.EgoIdLength), 1);
             obj.nDropped = 0; obj.connected = false;
         end
 
@@ -183,7 +186,7 @@ classdef Depack < matlab.System
             obj.tTraffic = double(typecast(obj.buf(2:5), 'single'));
             traffic = repmat(fixs.internal.emptyVehicle(), obj.MaxVehicles, 1);
             nVeh = 0;
-            egoFound = false;
+            egoFound = false(numel(obj.EgoIdLength), 1);
             p = 10;
             while p + 2 <= obj.stored
                 sz = double(typecast(obj.buf(p:p + 1), 'uint16'));
@@ -199,9 +202,11 @@ classdef Depack < matlab.System
                     else
                         obj.nDropped = obj.nDropped + 1;
                     end
-                    if ~egoFound && isEgo(obj, v)
-                        obj.ego = v;
-                        egoFound = true;
+                    for k = 1:numel(obj.EgoIdLength)
+                        if ~egoFound(k) && isEgo(obj, v, k)
+                            obj.ego(k) = v;
+                            egoFound(k) = true;
+                        end
                     end
                 end
                 p = p + sz;
@@ -211,14 +216,15 @@ classdef Depack < matlab.System
             obj.egoIn = egoFound;
         end
 
-        function tf = isEgo(obj, v)
-            if obj.EgoIdLength == 0
+        function tf = isEgo(obj, v, k)
+            n = obj.EgoIdLength(k);
+            if n == 0
                 tf = true;
                 return;
             end
-            tf = v.idLength == obj.EgoIdLength;
-            for j = 1:obj.EgoIdLength
-                tf = tf && v.id(j) == obj.EgoId(j);
+            tf = v.idLength == n;
+            for j = 1:n
+                tf = tf && v.id(j) == obj.EgoId(j, k);
             end
         end
     end
