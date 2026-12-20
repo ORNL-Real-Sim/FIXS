@@ -25,6 +25,7 @@ Examples:
 """
 import argparse
 import csv
+import importlib.util
 import io
 import json
 import re
@@ -2629,6 +2630,11 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None, gantry=True):
         cache = os.path.join(maps_root, cache_name)
         out = os.path.join(cache, f"tl_table{suffix}.csv")
         paved = _map_geojson(cache) if gantry else None
+        if paved and importlib.util.find_spec("pyproj") is None:
+            # left out of the cache stamp too, so installing pyproj later regenerates the table
+            print(f"[cosim] {paved} is not used: pyproj is not installed, so gantry posts may stand "
+                  f"on the paved junction. Install it with: {sys.executable} -m pip install pyproj")
+            paved = None
     else:
         cache = os.path.join(os.path.dirname(env.CONFIG_PATH), "tables")
         out = os.path.join(cache, os.path.splitext(os.path.basename(net))[0] + f"_tls{suffix}.csv")
@@ -4815,10 +4821,10 @@ def build_parser():
                     help="[cpp] scenario yaml for the native bridge (default: "
                          "~/.fixs/maps/<cooked>/config.yaml, generated if missing).")
     ap.add_argument("--refresh-deps", action="store_true",
-                    help="re-apply the selected application's 'requirements' into "
-                         "the configured interpreter even if they were already "
-                         "applied. Normally they are installed once and skipped "
-                         "while the file is unchanged.")
+                    help="re-check FIXS's own packages and re-apply the selected "
+                         "application's 'requirements' into the configured "
+                         "interpreter even if they were already applied. Normally "
+                         "both are installed once and skipped while unchanged.")
     ap.add_argument("--no-update-check", action="store_true",
                     help="skip the FIXS-bundle freshness check against the release")
     ap.add_argument("--sumo-no-start", action="store_true",
@@ -5090,6 +5096,8 @@ def main():
     # need" is answerable. Deliberately here rather than later: it is still before
     # any download, cook or load, so a missing package is reported while nothing
     # slow has happened yet - instead of as an ImportError minutes into a run.
+    # FIXS's own packages first: an env built before an update added one lacks it.
+    env.ensure_engine_deps(sys.executable, refresh=args.refresh_deps)
     if app and app.get("requirements"):
         if not env.ensure_app_deps(sys.executable, app["id"],
                                    os.path.join(app_catalog.app_dir(app),

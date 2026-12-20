@@ -1305,6 +1305,108 @@ def ensure_app_deps(py_exe, app_id, req_path, refresh=False):
     return True
 
 
+PYPROJECT = os.path.join(UV_PROJECT, "pyproject.toml")
+ENGINE_DEPS_STAMP = "_fixs_engine"     # file name under APP_DEPS_STAMP_DIR
+
+
+def declared_deps(pyproject=PYPROJECT):
+    """FIXS's own package requirements: the [project] dependencies of pyproject.toml."""
+    with open(pyproject, encoding="utf-8") as f:
+        text = f.read()
+    section = re.search(r"^\[project\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
+    block = re.search(r"^dependencies\s*=\s*\[(.*?)^\]", section.group(1) if section else "", re.M | re.S)
+    if not block:
+        return []
+    lines = (ln.split("#", 1)[0] for ln in block.group(1).splitlines())
+    return [s for ln in lines for s in re.findall(r'"([^"]+)"', ln)]
+
+
+# Import name of a declared distribution where the two differ. A requirement is met
+# by either: conda's opencv or opencv-python-headless provide cv2 without the
+# opencv-python distribution, and installing that over them gives two cv2s.
+DIST_MODULE = {"opencv-python": "cv2", "pyyaml": "yaml", "pillow": "PIL",
+               "websocket-client": "websocket", "pycollada": "collada", "protobuf": "google.protobuf"}
+
+_MISSING_PROBE = """\
+import importlib.util, json, re, sys
+from importlib.metadata import PackageNotFoundError, version
+modules = json.loads(sys.argv[2])
+missing = []
+for spec in json.loads(sys.argv[1]):
+    name = re.match(r"[A-Za-z0-9_.\\-]+", spec).group(0)
+    try:
+        version(name)
+        continue
+    except PackageNotFoundError:
+        pass
+    try:
+        if importlib.util.find_spec(modules.get(name.lower(), name.replace("-", "_"))):
+            continue
+    except (ImportError, ValueError):
+        pass
+    missing.append(spec)
+print(json.dumps(missing))
+"""
+
+
+def _missing_deps(py_exe, specs):
+    """Which of `specs` have no installed distribution in py_exe (None if py_exe cannot say)."""
+    try:
+        out = subprocess.run([py_exe, "-c", _MISSING_PROBE, json.dumps(specs), json.dumps(DIST_MODULE)],
+                             capture_output=True, text=True, timeout=120)
+        return json.loads(out.stdout.strip().splitlines()[-1]) if out.returncode == 0 else None
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return None
+
+
+def ensure_engine_deps(py_exe, refresh=False, pyproject=PYPROJECT):
+    """Install the packages FIXS declares (pyproject.toml) that py_exe lacks.
+
+    An env is built once and FIXS updates never touch it again, so a package FIXS
+    adds later (pyproj, for map GeoJSON) never reached an existing env. Only the
+    missing ones are installed: nothing is upgraded, downgraded or removed, so an
+    app's own packages and pins stay as they are. The stamp lives inside the env,
+    like ensure_app_deps', and is the digest of the declared list: unchanged
+    declarations cost nothing; an update that adds one re-checks once.
+
+    Returns True when py_exe has every declared package."""
+    if not py_exe or not os.path.isfile(pyproject):
+        return True
+    specs = declared_deps(pyproject)
+    digest = hashlib.sha256("\n".join(specs).encode("utf-8")).hexdigest()
+    stamp = os.path.join(_env_root(py_exe), APP_DEPS_STAMP_DIR, ENGINE_DEPS_STAMP)
+    if not refresh:
+        try:
+            with open(stamp, encoding="utf-8") as f:
+                if f.read().strip() == digest:
+                    return True
+        except OSError:
+            pass
+    missing = _missing_deps(py_exe, specs)
+    if missing is None:
+        print(f"[setup] could not check {py_exe} for FIXS's packages; carrying on.")
+        return False
+    if missing:
+        if not _confirm_install(py_exe, "FIXS packages this env does not have yet: " + ", ".join(missing)):
+            print(f"[setup] not installed; FIXS runs without them. Install them yourself with:\n"
+                  f"            {_pip_hint(py_exe, missing)}")
+            return False
+        if not _pip_install(py_exe, missing):
+            print(f"[setup] FAILED to install {', '.join(missing)}; FIXS runs without them.\n"
+                  f"        Install them by hand, or re-run with --refresh-deps:\n"
+                  f"            {_pip_hint(py_exe, missing)}")
+            return False
+        print(f"[setup] installed: {', '.join(missing)}")
+    try:
+        os.makedirs(os.path.dirname(stamp), exist_ok=True)
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(digest + "\n")
+    except OSError as e:
+        print(f"[setup] note: could not record the FIXS-packages stamp ({e}); "
+              f"this check will run again next launch.")
+    return True
+
+
 def _no_env_fallback(name):
     """Nothing suitable was found. Ask rather than pick something broken.
 

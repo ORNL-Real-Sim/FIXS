@@ -306,8 +306,16 @@ def test_cached_table_follows_the_map_geojson(tmp_path, monkeypatch, capsys):
     geo = tmp_path / "fixs" / "maps" / "m" / "carla" / "m.geojson"
     geo.parent.mkdir(parents=True)
     geo.write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
+    real_find_spec = run_cosim.importlib.util.find_spec
+    monkeypatch.setattr(run_cosim.importlib.util, "find_spec",
+                        lambda name, *a: None if name == "pyproj" else real_find_spec(name, *a))
     capsys.readouterr()
     run_cosim.resolve_tl_table(str(cfg), cache_name="m")
-    assert "regenerating" in capsys.readouterr().out                  # the map now ships a GeoJSON
+    out = capsys.readouterr().out
+    assert "pyproj is not installed" in out and "cached" in out       # GeoJSON unusable: same table as before
+    monkeypatch.setattr(run_cosim.importlib.util, "find_spec", real_find_spec)
+    pytest.importorskip("pyproj")
+    run_cosim.resolve_tl_table(str(cfg), cache_name="m")
+    assert "regenerating" in capsys.readouterr().out                  # pyproj installed: the GeoJSON now counts
     run_cosim.resolve_tl_table(str(cfg), cache_name="m")
     assert "cached" in capsys.readouterr().out
