@@ -2561,14 +2561,31 @@ def _net_from_sumocfg(sumocfg):
     return None
 
 
-def _tl_table_source(net, generator_version):
-    """What a cached TL table was generated from: the net's digest and the generator."""
+def _sha256(path):
     import hashlib
     h = hashlib.sha256()
-    with open(net, "rb") as f:
+    with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
-    return f"net={h.hexdigest()}\ngenerator={generator_version}\n"
+    return h.hexdigest()
+
+
+def _tl_table_source(net, generator_version, paved=None):
+    """What a cached TL table was generated from: the net's digest, the generator, and
+    the map's RoadRunner GeoJSON when its junction areas kept the posts off the road."""
+    source = f"net={_sha256(net)}\ngenerator={generator_version}\n"
+    return source + (f"paved={_sha256(paved)}\n" if paved else "")
+
+
+def _map_geojson(map_dir):
+    """The RoadRunner GeoJSON a map ships in its per-map cache, or None."""
+    import glob
+    carla_dir = os.path.join(map_dir, "carla")
+    own = os.path.join(carla_dir, os.path.basename(map_dir) + ".geojson")
+    if os.path.isfile(own):
+        return own
+    found = sorted(glob.glob(os.path.join(carla_dir, "*.geojson")))
+    return found[0] if len(found) == 1 else None
 
 
 def _read_text(path):
@@ -2598,6 +2615,8 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None, gantry=True):
     The cache is keyed on that net and on the generator (`<table>.source`): an updated
     net or a newer generator regenerates it, and the changed table re-places the map.
     `gantry=False` gives the layout from before mast arms, cached under its own name.
+    A map that ships a RoadRunner GeoJSON keys the cache on it too: its junction areas
+    keep gantry posts off the paved junction.
     """
     net = _net_from_sumocfg(sumocfg)
     if not net or not os.path.isfile(net):
@@ -2605,25 +2624,27 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None, gantry=True):
         return None
     maps_root = os.path.join(os.path.dirname(env.CONFIG_PATH), "maps")
     suffix = "" if gantry else "_plain"
+    paved = None
     if cache_name:
         cache = os.path.join(maps_root, cache_name)
         out = os.path.join(cache, f"tl_table{suffix}.csv")
+        paved = _map_geojson(cache) if gantry else None
     else:
         cache = os.path.join(os.path.dirname(env.CONFIG_PATH), "tables")
         out = os.path.join(cache, os.path.splitext(os.path.basename(net))[0] + f"_tls{suffix}.csv")
     try:
         sys.path.insert(0, os.path.join(HERE, "utils"))
         import extract_sumo_tls_as_table as gen
-        source = _tl_table_source(net, gen.GENERATOR_VERSION)
+        source = _tl_table_source(net, gen.GENERATOR_VERSION, paved)
         stamp = out + ".source"
         if os.path.isfile(out) and not force:
             if _read_text(stamp) == source:
                 print(f"[cosim] TL table: cached generated {out}")
                 return out
-            print(f"[cosim] TL table: {out} was generated from a different net or an older "
-                  f"generator; regenerating.")
+            print(f"[cosim] TL table: {out} was generated from a different net, map GeoJSON "
+                  f"or an older generator; regenerating.")
         os.makedirs(cache, exist_ok=True)
-        gen.generate_table(net, out, gantry=gantry)
+        gen.generate_table(net, out, gantry=gantry, paved=paved)
         with open(stamp, "w", encoding="utf-8") as f:
             f.write(source)
         print(f"[cosim] TL table: generated from {os.path.basename(net)} -> {out}")

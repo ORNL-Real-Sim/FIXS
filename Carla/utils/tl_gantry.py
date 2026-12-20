@@ -11,7 +11,9 @@ ones extract_sumo_tls_as_table.py places, so every head hangs from exactly one a
   * post: on the driver's right, at the first point clear of every SUMO lane and
     junction outline within `post_reach_m` of the last head; else the arm moves
     forward 0.5 m at a time up to `max_forward_m`; else the nearest right curb
-    within `max_search_m`; else it floats `float_offset_m` out
+    within `max_search_m`; else the nearer clear spot on either side within twice
+    that; else it floats `float_offset_m` out. On a map with a RoadRunner GeoJSON
+    (`paved`), its junction areas count as road too.
 
 apply() edits the parsed heads in place (position, facing, approach id) and returns
 the gantry rows. Coordinates are SUMO (x east, y north, metres).
@@ -71,8 +73,44 @@ def lane_facing(shape, span_m):
     return math.atan2(by - shape[-1][1], bx - shape[-1][0])
 
 
-def load_net(net_file):
-    """Lane table and road footprint (lanes widened to their width + junction outlines)."""
+def paved_junctions(geojson, location):
+    """RoadRunner GeoJSON junction areas, in the SUMO frame of the net whose <location> is given.
+    Empty, with a warning, when the net has no projection or pyproj is missing."""
+    import json
+    import re
+    proj = (location.get("projParameter") if location is not None else None) or "!"
+    if proj == "!":
+        print(f"[gantry] {geojson}: the net has no projection; its junction areas are not used.")
+        return []
+    try:
+        from pyproj import Transformer
+    except ImportError:
+        print(f"[gantry] pyproj not installed; {geojson} junction areas are not used.")
+        return []
+    # vertical datum terms need grid files and do not move x/y
+    proj = re.sub(r"\+(geoidgrids|geoid_crs|vunits)=\S+", "", proj)
+    to_net = Transformer.from_crs("EPSG:4326", proj, always_xy=True)
+    ox, oy = map(float, location.get("netOffset", "0,0").split(","))
+
+    def ring(coords):
+        return [(x + ox, y + oy) for x, y in (to_net.transform(c[0], c[1]) for c in coords)]
+
+    with open(geojson, encoding="utf-8") as f:
+        features = json.load(f)["features"]
+    polys = []
+    for feat in features:
+        geom = feat.get("geometry") or {}
+        if feat.get("properties", {}).get("Type") != "Junction" or geom.get("type") not in ("Polygon", "MultiPolygon"):
+            continue
+        for poly in ([geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]):
+            if len(poly[0]) >= 3:
+                polys.append(Polygon(ring(poly[0]), [ring(h) for h in poly[1:] if len(h) >= 3]).buffer(0))
+    return polys
+
+
+def load_net(net_file, paved=None):
+    """Lane table and road footprint (lanes widened to their width + junction outlines,
+    plus the RoadRunner junction areas of `paved`, a GeoJSON, when given)."""
     root = ET.parse(net_file).getroot()
     lanes, road = {}, []
     for e in root.iter("edge"):
@@ -90,6 +128,8 @@ def load_net(net_file):
             p = _pts(j.get("shape"))
             if len(p) >= 3:
                 road.append(Polygon(p).buffer(0))
+    if paved:
+        road.extend(paved_junctions(paved, root.find("location")))
     return lanes, road
 
 
@@ -180,10 +220,25 @@ def layout_approach(ap, road, p):
         f += 0.5
     if post_c is None:
         depth, post_c = base, search(base, p["max_search_m"])
+    arm_end_c = left - p["arm_overhang_m"]
+    if post_c is None:
+        # nearer clear spot on either side, twice as far out; a left post reaches back over the heads
+        found = []
+        for sgn, edge in ((1, right), (-1, left)):
+            k = 0
+            while k * p["step_m"] <= 2 * p["max_search_m"]:
+                c = edge + sgn * (p["min_post_gap_m"] + k * p["step_m"])
+                if road.clear(*xy(base, c), p["clear_m"]):
+                    found.append((k, sgn, c))
+                    break
+                k += 1
+        if found:
+            _, sgn, post_c = min(found)
+            if sgn < 0:
+                mode, arm_end_c = "curb_left", right + p["arm_overhang_m"]
     if post_c is None:
         post_c, mode = right + p["float_offset_m"], "floating"
-    arm_end_c = left - p["arm_overhang_m"]
-    arm_len = post_c - arm_end_c
+    arm_len = abs(post_c - arm_end_c)
     flags = []
     if mode == "floating":
         flags.append("no_curb_within_search")
@@ -199,10 +254,10 @@ def layout_approach(ap, road, p):
     return ap
 
 
-def layout(groups, net_file, **overrides):
+def layout(groups, net_file, paved=None, **overrides):
     """Approaches with their gantry, from already-parsed heads. Heads are not modified."""
     p = dict(DEFAULTS, **overrides)
-    lanes, polys = load_net(net_file)
+    lanes, polys = load_net(net_file, paved)
     road = Road(polys)
     aps = group_approaches(groups, lanes, p)
     for ap in aps.values():
@@ -210,10 +265,10 @@ def layout(groups, net_file, **overrides):
     return aps, road, lanes
 
 
-def apply(groups, net_file, **overrides):
+def apply(groups, net_file, paved=None, **overrides):
     """Move each parsed head onto its approach's arm, face it along its lane, tag its
     approach; return the gantry rows (GANTRY_COLUMNS)."""
-    aps, _, _ = layout(groups, net_file, **overrides)
+    aps, _, _ = layout(groups, net_file, paved, **overrides)
     rows = []
     for aid in sorted(aps):
         ap = aps[aid]
@@ -247,11 +302,11 @@ def summary(aps):
                 arm_len_p50=round(lens[len(lens) // 2], 2), arm_len_max=round(lens[-1], 2))
 
 
-def build(net_file, **overrides):
+def build(net_file, paved=None, **overrides):
     """Parse the net and lay out every gantry, for review; heads keep their FIXS positions."""
     from extract_sumo_tls_as_table import parse_sumo_tls_from_netxml
     groups, junction_shapes = parse_sumo_tls_from_netxml(net_file)
-    aps, road, lanes = layout(groups, net_file, **overrides)
+    aps, road, lanes = layout(groups, net_file, paved, **overrides)
     return aps, road, lanes, junction_shapes
 
 
@@ -259,8 +314,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--net", required=True, help="SUMO .net.xml")
     ap.add_argument("--out", default=None, help="also write the gantry table here")
+    ap.add_argument("--paved", default=None, help="the map's RoadRunner GeoJSON; posts keep off its junctions")
     args = ap.parse_args()
-    aps, _, _, _ = build(args.net)
+    aps, _, _, _ = build(args.net, args.paved)
     print(f"[gantry] {summary(aps)}")
     for aid in sorted(aps):
         a = aps[aid]
@@ -269,7 +325,7 @@ def main():
     if args.out:
         from extract_sumo_tls_as_table import parse_sumo_tls_from_netxml
         groups, _ = parse_sumo_tls_from_netxml(args.net)
-        print("[gantry] wrote", write_gantry_table(apply(groups, args.net), args.out))
+        print("[gantry] wrote", write_gantry_table(apply(groups, args.net, args.paved), args.out))
 
 
 if __name__ == "__main__":
