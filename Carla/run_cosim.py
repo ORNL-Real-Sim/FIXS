@@ -4821,10 +4821,10 @@ def build_parser():
                     help="[cpp] scenario yaml for the native bridge (default: "
                          "~/.fixs/maps/<cooked>/config.yaml, generated if missing).")
     ap.add_argument("--refresh-deps", action="store_true",
-                    help="re-apply the selected application's 'requirements' into "
-                         "the configured interpreter even if they were already "
-                         "applied. Normally they are installed once and skipped "
-                         "while the file is unchanged.")
+                    help="re-check FIXS's own packages and re-apply the selected "
+                         "application's 'requirements' into the configured "
+                         "interpreter even if they were already applied. Normally "
+                         "both are installed once and skipped while unchanged.")
     ap.add_argument("--no-update-check", action="store_true",
                     help="skip the FIXS-bundle freshness check against the release")
     ap.add_argument("--sumo-no-start", action="store_true",
@@ -5096,6 +5096,8 @@ def main():
     # need" is answerable. Deliberately here rather than later: it is still before
     # any download, cook or load, so a missing package is reported while nothing
     # slow has happened yet - instead of as an ImportError minutes into a run.
+    # FIXS's own packages first: an env built before an update added one lacks it.
+    env.ensure_engine_deps(sys.executable, refresh=args.refresh_deps)
     if app and app.get("requirements"):
         if not env.ensure_app_deps(sys.executable, app["id"],
                                    os.path.join(app_catalog.app_dir(app),
