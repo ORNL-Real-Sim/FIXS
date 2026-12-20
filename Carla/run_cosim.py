@@ -25,6 +25,7 @@ Examples:
 """
 import argparse
 import csv
+import importlib.util
 import io
 import json
 import re
@@ -2629,6 +2630,11 @@ def resolve_tl_table(sumocfg, force=False, cache_name=None, gantry=True):
         cache = os.path.join(maps_root, cache_name)
         out = os.path.join(cache, f"tl_table{suffix}.csv")
         paved = _map_geojson(cache) if gantry else None
+        if paved and importlib.util.find_spec("pyproj") is None:
+            # left out of the cache stamp too, so installing pyproj later regenerates the table
+            print(f"[cosim] {paved} is not used: pyproj is not installed, so gantry posts may stand "
+                  f"on the paved junction. Install it with: {sys.executable} -m pip install pyproj")
+            paved = None
     else:
         cache = os.path.join(os.path.dirname(env.CONFIG_PATH), "tables")
         out = os.path.join(cache, os.path.splitext(os.path.basename(net))[0] + f"_tls{suffix}.csv")
