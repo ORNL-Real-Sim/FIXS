@@ -1,4 +1,5 @@
 import math
+import statistics
 import xml.etree.ElementTree as ET
 import os
 import pandas as pd
@@ -84,7 +85,8 @@ def parse_sumo_tls_from_netxml(
     apply_linkwise_offset=True,
     extend_back=50.0,
     default_lane_width=3.2,
-    signal_head_spacing=0.5
+    signal_head_spacing=0.5,
+    far_side_cap_m=105.0
 ):
 
     tree = ET.parse(sumo_net_file)
@@ -114,7 +116,9 @@ def parse_sumo_tls_from_netxml(
     # 2) Lane shapes & widths
     lane_shape = {}   # laneId -> list of 2D/3D tuples
     lane_width = {}   # laneId -> float
+    edge_to = {}      # edgeId -> the junction it ends at
     for edge in root.iter('edge'):
+        edge_to[edge.get('id')] = edge.get('to')
         for ln in edge.iter('lane'):
             lid = ln.get('id')
             shp = ln.get('shape')
@@ -184,10 +188,10 @@ def parse_sumo_tls_from_netxml(
             jx, jy, jz = junction_xyz.get(tls_id, (None, None, None))
             traffic_light_groups[tls_id] = SumoTLSGroup(tls_id, jx, jy, jz)
 
-        junction_poly = junction_shapes.get(tls_id)
-
         for link_idx, triplets in sorted(linkIndexGroups.items()):
             for inLane, outLane, viaLane, _, seq in triplets:
+                # a TLS id need not equal its junction id; fall back to the junction the lane ends at
+                junction_poly = junction_shapes.get(tls_id) or junction_shapes.get(edge_to.get(inLane.rsplit('_', 1)[0]))
                 shape_pts = lane_shape.get(inLane)
                 if not shape_pts or len(shape_pts) < 2:
                     # cannot compute heading or intersection
@@ -210,6 +214,11 @@ def parse_sumo_tls_from_netxml(
                 # IMPORTANT: build a proper XY list for Shapely
                 extended_coords_xy = list(shape_xy) + [reversed_extension]
                 extended_line = LineString(extended_coords_xy)
+                if junction_poly is not None and junction_poly.contains(Point(reversed_extension)):
+                    # the look-ahead ends inside a junction wider than it; reach across the whole outline
+                    bx0, by0, bx1, by1 = junction_poly.bounds
+                    reach = extend_back + math.hypot(bx1 - bx0, by1 - by0)
+                    extended_line = LineString(list(shape_xy) + [(x2 - reach * tx, y2 - reach * ty)])
 
                 # intersect with junction polygon (if any)
                 inter_points = []
@@ -224,6 +233,7 @@ def parse_sumo_tls_from_netxml(
 
                 junction_shift_x = 0.0
                 junction_shift_y = 0.0
+                stop_to_entry = 0.0
 
                 # Build the signal-head group at the incoming-side junction boundary,
                 # then shift the whole group to the opposite side of the junction.
@@ -234,6 +244,7 @@ def parse_sumo_tls_from_netxml(
                     base_x, base_y = entry_pt
                     junction_shift_x = exit_pt[0] - entry_pt[0]
                     junction_shift_y = exit_pt[1] - entry_pt[1]
+                    stop_to_entry = Point(entry_pt).distance(end_pt)
                     base_z = end_z  # no z from intersection; keep lane end Z
                 else:
                     base_x, base_y = x2, y2
@@ -257,16 +268,34 @@ def parse_sumo_tls_from_netxml(
                 py = base_y + junction_shift_y + by + d_perp * ny
                 pz = base_z  # keep Z constant (no vertical offset)
 
-                traffic_light_groups[tls_id].traffic_lights.setdefault(link_idx, []).append(
-                    SumoTLS(link_idx, px, py, pz, heading, (inLane, outLane, viaLane))
-                )
+                head = SumoTLS(link_idx, px, py, pz, heading, (inLane, outLane, viaLane))
+                head.shift, head.stop_to_entry = (junction_shift_x, junction_shift_y), stop_to_entry
+                traffic_light_groups[tls_id].traffic_lights.setdefault(link_idx, []).append(head)
 
+    _cap_far_side(traffic_light_groups, far_side_cap_m)
     return traffic_light_groups, junction_shapes
+
+
+def _cap_far_side(traffic_light_groups, cap_m):
+    """Pull an approach's heads back to `cap_m` past its stop line when the far side is further."""
+    by_approach = {}
+    for tls_id, group in traffic_light_groups.items():
+        for heads in group.traffic_lights.values():
+            for h in heads:
+                by_approach.setdefault((tls_id, h.link[0].rsplit('_', 1)[0]), []).append(h)
+    for heads in by_approach.values():
+        if statistics.median(h.stop_to_entry + math.hypot(*h.shift) for h in heads) <= cap_m:
+            continue
+        for h in heads:
+            k = 1.0 - max(cap_m - h.stop_to_entry, 0.0) / max(math.hypot(*h.shift), 1e-9)
+            h.x -= h.shift[0] * k
+            h.y -= h.shift[1] * k
+
 
 TABLE_COLUMNS = ['junction_id', 'link_id', 'x', 'y', 'z', 'heading']
 # Bump when a generated table would change for the same net: cached tables are then
 # regenerated (run_cosim.resolve_tl_table) and maps re-placed.
-GENERATOR_VERSION = "gantry-1"
+GENERATOR_VERSION = "gantry-2"
 
 
 def tls_groups_to_df(traffic_light_groups):
@@ -292,25 +321,28 @@ def tls_groups_to_df(traffic_light_groups):
 
 
 def generate_table(net_file, out_csv, offset_forward=0.0, apply_linkwise_offset=True,
-                   extend_back=50.0, default_lane_width=3.2, gantry=True):
+                   extend_back=50.0, default_lane_width=3.2, gantry=True,
+                   far_side_cap_m=105.0, paved=None):
     """Parse the SUMO net and write a traffic_light_table.csv to `out_csv`; returns
     out_csv. Pure-XML parse (ElementTree) - needs pandas/shapely but NOT SUMO
     installed. This is what run_cosim calls to derive the table from the net when
     no CSV is committed.
 
     With `gantry`, heads sit on one mast arm per approach (tl_gantry.py) and the
-    arms are written to tl_gantry.gantry_table_path(out_csv) for the placer."""
+    arms are written to tl_gantry.gantry_table_path(out_csv) for the placer.
+    `paved` is the map's RoadRunner GeoJSON, if it has one: posts keep off its junctions."""
     import tl_gantry
     groups, _ = parse_sumo_tls_from_netxml(
         net_file, offset_forward=offset_forward,
         apply_linkwise_offset=apply_linkwise_offset,
-        extend_back=extend_back, default_lane_width=default_lane_width)
+        extend_back=extend_back, default_lane_width=default_lane_width,
+        far_side_cap_m=far_side_cap_m)
     out_dir = os.path.dirname(os.path.abspath(out_csv))
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     gantry_csv = tl_gantry.gantry_table_path(out_csv)
     if gantry:
-        tl_gantry.write_gantry_table(tl_gantry.apply(groups, net_file), gantry_csv)
+        tl_gantry.write_gantry_table(tl_gantry.apply(groups, net_file, paved=paved), gantry_csv)
     elif os.path.isfile(gantry_csv):
         # A stale gantry table would make the placer build arms for heads it no longer moved.
         os.remove(gantry_csv)
@@ -330,13 +362,18 @@ def main():
     ap.add_argument("--no-linkwise-offset", action="store_true")
     ap.add_argument("--no-gantry", action="store_true",
                     help="leave heads where the net puts them; no mast arms")
+    ap.add_argument("--far-side-cap", type=float, default=105.0,
+                    help="metres past the stop line beyond which far-side heads are pulled back")
+    ap.add_argument("--paved", help="the map's RoadRunner GeoJSON; posts keep off its junctions")
     args = ap.parse_args()
     out = generate_table(args.net_file, args.out,
                          offset_forward=args.offset_forward,
                          apply_linkwise_offset=not args.no_linkwise_offset,
                          extend_back=args.extend_back,
                          default_lane_width=args.default_lane_width,
-                         gantry=not args.no_gantry)
+                         gantry=not args.no_gantry,
+                         far_side_cap_m=args.far_side_cap,
+                         paved=args.paved)
     print(f"[gen-tls] wrote {out}")
 
 

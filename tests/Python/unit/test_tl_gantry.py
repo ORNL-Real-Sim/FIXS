@@ -176,3 +176,146 @@ def test_changed_table_means_not_placed(tmp_path, monkeypatch):
     with open(tl_gantry.gantry_table_path(table), "a", encoding="utf-8") as f:
         f.write("\n")                                                 # arms changed
     assert place_tls.tls_placed("root", "m", table=place_tls.table_digest(table)) is False
+
+
+def _xy(rows, *keys):
+    return [tuple(round(float(r[k]), 3) for k in keys) for r in rows]
+
+
+def test_tls_id_need_not_be_the_junction_id(tmp_path):
+    # netconvert can give a signal controller an id its junction does not have (McLean's 322 runs 296)
+    import re
+    text = open(NETS[0], encoding="utf-8").read()
+    renamed = re.sub(r'( tl=")([^"]+)"', r'\1TLS_\2"', re.sub(r'(<tlLogic id=")([^"]+)"', r'\1TLS_\2"', text))
+    net = tmp_path / "renamed.net.xml"
+    net.write_text(renamed, encoding="utf-8")
+    orig = gen.generate_table(NETS[0], str(tmp_path / "orig.csv"))
+    ren = gen.generate_table(str(net), str(tmp_path / "ren.csv"))
+    a, b = _rows(orig), _rows(ren)
+    assert [r["junction_id"] for r in b] == ["TLS_" + r["junction_id"] for r in a]
+    assert _xy(a, "x", "y", "z", "heading") == _xy(b, "x", "y", "z", "heading")
+    ga, gb = _rows(tl_gantry.gantry_table_path(orig)), _rows(tl_gantry.gantry_table_path(ren))
+    assert _xy(ga, "post_x", "post_y", "arm_end_x", "arm_end_y") == _xy(gb, "post_x", "post_y", "arm_end_x", "arm_end_y")
+
+
+def test_look_ahead_reaches_across_a_junction_wider_than_it(tmp_path):
+    # with a 2 m look-ahead every lane's line stops inside the junction; heads still land on the far side
+    full = gen.generate_table(NETS[1], str(tmp_path / "full.csv"), gantry=False)
+    short = gen.generate_table(NETS[1], str(tmp_path / "short.csv"), gantry=False, extend_back=2.0)
+    assert _xy(_rows(full), "x", "y") == _xy(_rows(short), "x", "y")
+
+
+def _lane_ends(net):
+    import xml.etree.ElementTree as ET
+    out = {}
+    for ln in ET.parse(net).getroot().iter("lane"):
+        pts = [tuple(map(float, p.split(",")[:2])) for p in ln.get("shape").split()]
+        out[ln.get("id")] = (pts[-2], pts[-1])
+    return out
+
+
+@pytest.mark.parametrize("net", NETS, ids=["shallowford", "junction"])
+def test_far_side_heads_are_capped_past_the_stop_line(net):
+    groups, _ = gen.parse_sumo_tls_from_netxml(net)
+    uncapped, _ = gen.parse_sumo_tls_from_netxml(net, far_side_cap_m=1e9)
+    flat = lambda g: [(h.x, h.y) for grp in g.values() for hs in grp.traffic_lights.values() for h in hs]
+    assert flat(groups) == flat(uncapped)          # these nets' far sides are within the default cap
+    capped, _ = gen.parse_sumo_tls_from_netxml(net, far_side_cap_m=5.0)
+    ends = _lane_ends(net)
+    past = []
+    for grp in capped.values():
+        for hs in grp.traffic_lights.values():
+            for h in hs:
+                (x1, y1), (x2, y2) = ends[h.link[0]]
+                n = math.hypot(x2 - x1, y2 - y1)
+                past.append(((h.x - x2) * (x2 - x1) + (h.y - y2) * (y2 - y1)) / n)
+    assert past and max(past) <= 5.0 + 1e-6
+
+
+class _Head:
+    def __init__(self, x, y):
+        self.x, self.y, self.z, self.link = x, y, 0.0, ("l_0",)
+
+
+def test_post_goes_left_when_the_right_is_paved_too_far():
+    # driving +x, so the driver's right is -y: pavement from y=-60 to y=4.5 leaves the left curb at y>4.5
+    from shapely.geometry import box
+    heads = [(0, _Head(0.0, 0.0), 0.0), (1, _Head(0.0, 3.5), 0.0)]
+    ap = dict(heads=heads, heading=0.0)
+    tl_gantry.layout_approach(ap, tl_gantry.Road([box(-50, -60, 50, 4.5)]), dict(tl_gantry.DEFAULTS))
+    assert ap["post_mode"] == "curb_left"
+    assert ap["post"][1] > 4.5 and ap["arm_end"][1] < 0.0
+    assert ap["arm_len_m"] == pytest.approx(abs(ap["post"][1] - ap["arm_end"][1]))
+
+
+def _geojson_square(net, cx, cy, half, path):
+    """A RoadRunner-style GeoJSON with one Junction square (SUMO frame) around (cx, cy)."""
+    import json
+    import xml.etree.ElementTree as ET
+    from pyproj import Transformer
+    loc = ET.parse(net).getroot().find("location")
+    ox, oy = map(float, loc.get("netOffset").split(","))
+    to_ll = Transformer.from_crs(loc.get("projParameter"), "EPSG:4326", always_xy=True)
+    ring = [to_ll.transform(x - ox, y - oy) for x, y in
+            ((cx - half, cy - half), (cx + half, cy - half), (cx + half, cy + half), (cx - half, cy + half), (cx - half, cy - half))]
+    feats = [{"type": "Feature", "properties": {"Type": "Junction"},
+              "geometry": {"type": "MultiPolygon", "coordinates": [[[list(p) for p in ring]]]}},
+             {"type": "Feature", "properties": {"Type": "Surface"},   # grass: must not count as road
+              "geometry": {"type": "MultiPolygon", "coordinates": [[[list(p) for p in ring]]]}}]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": feats}, f)
+    return str(path)
+
+
+def test_posts_keep_off_roadrunner_junction_areas(tmp_path):
+    pytest.importorskip("pyproj")
+    from shapely.geometry import Point
+    base = _rows(tl_gantry.gantry_table_path(gen.generate_table(NETS[0], str(tmp_path / "base.csv"))))
+    g = next(r for r in base if r["post_mode"] == "curb")
+    px, py = float(g["post_x"]), float(g["post_y"])
+    paved = _geojson_square(NETS[0], px, py, 3.0, tmp_path / "map.geojson")
+    with_paved = _rows(tl_gantry.gantry_table_path(
+        gen.generate_table(NETS[0], str(tmp_path / "paved.csv"), paved=paved)))
+    moved = next(r for r in with_paved if r["approach_id"] == g["approach_id"])
+    assert moved["post_mode"] in ("curb", "curb_left")
+    _, polys = tl_gantry.load_net(NETS[0], paved)
+    assert len(polys) == len(tl_gantry.load_net(NETS[0])[1]) + 1     # the Junction only, not the Surface
+    assert polys[-1].distance(Point(float(moved["post_x"]), float(moved["post_y"]))) >= tl_gantry.DEFAULTS["clear_m"] - 1e-3
+
+
+def test_no_projection_means_no_paved_areas(tmp_path, capsys):
+    # junction.net.xml has projParameter="!": nothing to place lon/lat by, so the GeoJSON is skipped
+    path = tmp_path / "map.geojson"
+    path.write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
+    assert len(tl_gantry.load_net(NETS[1], str(path))[1]) == len(tl_gantry.load_net(NETS[1])[1])
+    assert "no projection" in capsys.readouterr().out
+
+
+def test_cached_table_follows_the_map_geojson(tmp_path, monkeypatch, capsys):
+    import shutil
+    import carla_env_setup as env
+    import run_cosim
+    monkeypatch.setattr(env, "CONFIG_PATH", str(tmp_path / "fixs" / "carla.json"))
+    net = tmp_path / "scn" / "junction.net.xml"
+    net.parent.mkdir()
+    shutil.copy(NETS[1], net)
+    cfg = net.parent / "junction.sumocfg"
+    cfg.write_text('<configuration><input><net-file value="junction.net.xml"/></input></configuration>',
+                   encoding="utf-8")
+    run_cosim.resolve_tl_table(str(cfg), cache_name="m")
+    geo = tmp_path / "fixs" / "maps" / "m" / "carla" / "m.geojson"
+    geo.parent.mkdir(parents=True)
+    geo.write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
+    real_find_spec = run_cosim.importlib.util.find_spec
+    monkeypatch.setattr(run_cosim.importlib.util, "find_spec",
+                        lambda name, *a: None if name == "pyproj" else real_find_spec(name, *a))
+    capsys.readouterr()
+    run_cosim.resolve_tl_table(str(cfg), cache_name="m")
+    out = capsys.readouterr().out
+    assert "pyproj is not installed" in out and "cached" in out       # GeoJSON unusable: same table as before
+    monkeypatch.setattr(run_cosim.importlib.util, "find_spec", real_find_spec)
+    pytest.importorskip("pyproj")
+    run_cosim.resolve_tl_table(str(cfg), cache_name="m")
+    assert "regenerating" in capsys.readouterr().out                  # pyproj installed: the GeoJSON now counts
+    run_cosim.resolve_tl_table(str(cfg), cache_name="m")
+    assert "cached" in capsys.readouterr().out
