@@ -1511,11 +1511,10 @@ def install_precooked(carla_root, name, repo=None, tag=None, entry=None,
     real = install_cooked(carla_root, tar_path, force=force)
     if real != name:
         print(f"[{log}] precooked package provides map '{real}'")
-    # Same stamp as the source path, from the .tar.gz asset instead of the .zip:
-    # a packaged install goes stale exactly the same way a cook does. A local
-    # package leaves it unrecorded, which is the "not checked" state.
+    # Stamp the install with the cook's own digest (not the zip's), so it can be
+    # compared with the cook the release publishes later. A local tar stays unrecorded.
     _write_sha(cooked_content_dir(carla_root, real, mode="packaged"),
-               _read_sha(os.path.dirname(tar_path)))
+               read_asset_sha(tar_path))
     return real
 
 
@@ -2478,6 +2477,41 @@ def record_source(cache_name, half, path):
         pass
 
 
+def _write_asset_sha(path, sha):
+    """Note the release digest of a downloaded asset beside it, as <file>.sha256."""
+    if not sha:
+        return
+    try:
+        with open(path + ".sha256", "w", encoding="utf-8") as f:
+            f.write(sha.strip() + "\n")
+    except OSError:
+        pass
+
+
+def read_asset_sha(path):
+    """The release digest recorded when `path` was downloaded, or None."""
+    try:
+        with open(path + ".sha256", encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def map_freshness(carla_root, name, mode, repo, tag, asset):
+    """Is the installed map `name` built from the asset the release publishes today?
+
+    Returns (verdict, installed_sha, published_sha). The verdict is "current", "stale",
+    "unrecorded" (installed before FIXS noted its source, or from a local file) or
+    "unknown" (the release could not be asked)."""
+    have = cooked_sha(carla_root, name, mode=mode)
+    if not have:
+        return "unrecorded", None, None
+    want = _release_asset_sha(repo, tag, asset) if (repo and tag and asset) else None
+    if not want:
+        return "unknown", have, None
+    return ("current" if have == want else "stale"), have, want
+
+
 def read_cached_sha(cache_name):
     """Which release asset the bundle cached for `cache_name` came from, or None."""
     return _read_sha(_map_cache_dir(cache_name))
@@ -2555,12 +2589,14 @@ def _download_release_asset(repo, tag, pattern, suffix, force_redownload=False,
     # An exact asset name wins over whatever else the cache dir holds. The
     # download itself already fetched only that one, but a dir shared by two
     # bundles would otherwise hand back a sibling by listing order.
-    if pattern in got:
-        return os.path.join(tag_dir, pattern)
-    # Note WHICH asset this is, while we still know. The cache dir is named for the
-    # map, not the release, so nothing else here can answer that afterwards.
-    _write_sha(tag_dir, _release_asset_sha(repo, tag, pattern))
-    return os.path.join(tag_dir, got[0])
+    name = pattern if pattern in got else got[0]
+    path = os.path.join(tag_dir, name)
+    # Record which release asset this file is, per file: the zip and a cook share this dir.
+    sha = _release_asset_sha(repo, tag, name)
+    _write_asset_sha(path, sha)
+    if suffix == ".zip":
+        _write_sha(tag_dir, sha)
+    return path
 
 
 def download_release_zip(repo, tag, force_redownload=False, cache_name=None,
