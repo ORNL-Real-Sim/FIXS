@@ -635,6 +635,10 @@ def sumo_launch_cmd(sumocfg, traci_port, num_clients, gui, autostart, app=None,
         cmd += ["--start", "true" if autostart else "false"]
         origins.append(("--start", "true" if autostart else "false",
                         "SumoSetup.AutoStart"))
+        # Overrides a sumocfg's <threads>: sumo-gui's threaded step can deadlock mid-run.
+        if not any(f == "--threads" for f, _v, _o in origins):
+            cmd += ["--threads", "1"]
+            origins.append(("--threads", "1", "sumo-gui: threaded steps can hang"))
     return cmd, origins
 
 
