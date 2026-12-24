@@ -3455,6 +3455,9 @@ def _bind_app(rec, apps, ctx):
     ctx["app"] = app
     ctx["staged"] = app_catalog.stage_configs(app) if app else []
     _scope_config(rec, ctx)
+    # A setup with no vehicle answer (--app, or saved before the app had a default) takes the app's.
+    if app and "ego" not in rec and app["defaults"].get("ego"):
+        rec["ego"] = app["defaults"]["ego"]
     return app
 
 
