@@ -4890,8 +4890,9 @@ def build_parser():
     ap.add_argument("--ego", default=None, metavar="BLUEPRINT",
                     help="the ego vehicle CARLA drives, instead of the scenario's "
                          "CarlaSetup.EgoBlueprint: a stock blueprint or a vehicle-library id "
-                         "(vehicle.toyota.rav4_prime, or just rav4_prime). Saved with the setup; "
-                         "the vehicle row of the summary sets it too.")
+                         "(vehicle.toyota.rav4_prime, or just rav4_prime). An interactive run "
+                         "saves it with the setup, as it does the other flags; the vehicle row "
+                         "of the summary sets it too.")
     ap.add_argument("--standalone-bridge", action="store_true",
                     help="run CARLA's own run_synchronization.py instead of the FIXS "
                          "stack. It speaks no FIXS and drives SUMO over its own TraCI "
