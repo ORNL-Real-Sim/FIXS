@@ -293,7 +293,17 @@ Then name it in the scenario yaml:
 CarlaSetup:
   EgoBlueprint: vehicle.kia.ev6
   EgoColor: "150,20,30"        # optional; any R,G,B
+  EgoPlate: {text: "CAVE 1", style: TN}   # optional; style left out = the car's own plate
 ```
+
+**Plate.** When the manifest declares `materials.plate`, prep writes the plate as its own
+static mesh (`rig/plate.fbx`) and the build puts it in the blueprint's `Body` component,
+in a material whose texture parameter is `BaseColor`. CARLA can retexture only static-mesh
+components, so that is what lets the bridge letter it at run time, on a packaged CARLA too.
+Unreal Python cannot add a component to a blueprint, so a car with a plate is built from a
+copy of CARLA's `USDImportTemplates/BaseUSDImportVehicle`, whose empty static-mesh parts are
+left unused. A bundle prepared before this keeps the plate in the body mesh and its own
+lettering.
 
 A physics ego (`EgoSetup.Dynamics: virenv`) also gets the manifest's physics after it
 spawns; see [ConfigSetup.md](../doc/ConfigSetup.md#carlasetup). Background traffic never

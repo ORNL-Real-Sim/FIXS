@@ -408,6 +408,10 @@ def _fmt(slot, rec, carla_cfg, derived=None):
         own = derived.get("ego_yaml")
         pick = rec.get("ego")
         paint = f", paint {rec['ego_color']}" if rec.get("ego_color") else ""
+        plate = rec.get("ego_plate") or {}
+        if plate:
+            paint += f", plate {plate.get('text') or '(own letters)'}" + (
+                f" ({plate['style']})" if plate.get("style") else "")
         if not pick or pick == own:
             return f"{own:<26} (the scenario's own){paint}"
         return f"{pick:<26} (instead of the scenario's {own}){paint}"

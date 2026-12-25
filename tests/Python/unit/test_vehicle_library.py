@@ -775,7 +775,9 @@ def test_wheels_by_parts_from_a_nested_tree():
     assert ("Wheel_Front_Left", "M_Calipers") not in tris
     roles = {s["slot"]: s["role"] for s in meta["slot_info"]}
     assert roles["M_Windows"] == "glass" and roles["M_WindowsTrims"] == "opaque"
-    assert roles["M_LicensePlate"] == "plate" and tris[("Vehicle_Base", "M_LicensePlate")] == 24
+    plate = {(p["bone"], p["slot"]): p["tris"] for p in meta["plate_parts"]}
+    assert roles["M_LicensePlate"] == "plate" and plate[("Vehicle_Base", "M_LicensePlate")] == 24
+    assert ("Vehicle_Base", "M_LicensePlate") not in tris and "M_LicensePlate" not in meta["slots"]
 
 
 def test_wheel_parts_errors():

@@ -3194,6 +3194,26 @@ def parse_ego_color(text):
     return ",".join(str(int(p)) for p in parts)
 
 
+# CarlaSetup.EgoPlate styles (Carla/vehicles/preview.PLATE_STYLES); "own" is the car's design.
+EGO_PLATE_STYLES = ("own", "generic", "IL", "TN", "CA", "VA", "GA", "AZ")
+
+
+def parse_ego_plate(text, style=None, saved=None):
+    """--ego-plate / --ego-plate-style as the setup's {"text", "style"}, or None to clear it.
+
+    Either flag alone keeps the other half of the `saved` plate; an empty text clears it."""
+    if style is not None and style not in EGO_PLATE_STYLES:
+        sys.exit(f"[cosim] --ego-plate-style must be one of {', '.join(EGO_PLATE_STYLES)}, not {style!r}")
+    if text is not None and not str(text).strip():
+        return None
+    if text is None and not saved:
+        sys.exit("[cosim] --ego-plate-style needs --ego-plate TEXT (no plate is saved to restyle)")
+    text = str(text).strip() if text is not None else saved.get("text")
+    style = (saved or {}).get("style") if style is None else style
+    style = None if style == "own" else style
+    return {"text": text or None, "style": style} if (text or style) else None
+
+
 # Stock cars offered in the vehicle menu besides the library's; any other blueprint can be typed.
 STOCK_EGO_PICKS = ("vehicle.tesla.model3", "vehicle.lincoln.mkz_2020", "vehicle.toyota.prius")
 
@@ -3400,6 +3420,13 @@ def _apply_cli(rec, args):
         rec["ego"] = resolve_ego(args.ego)
     if getattr(args, "ego_color", None):
         rec["ego_color"] = parse_ego_color(args.ego_color)
+    if getattr(args, "ego_plate", None) is not None or getattr(args, "ego_plate_style", None):
+        plate = parse_ego_plate(getattr(args, "ego_plate", None), getattr(args, "ego_plate_style", None),
+                                rec.get("ego_plate"))
+        if plate:
+            rec["ego_plate"] = plate
+        else:
+            rec.pop("ego_plate", None)
     # --sumo-gui / --no-sumo-gui is NOT overlaid: it overrides this run only, and
     # _rec_to_args puts it back on args afterwards. Persisting it here was a real
     # bug rather than a style choice - the one-click launchers passed --sumo-gui on
@@ -4197,8 +4224,8 @@ def _listing(what):
         return {"path": run_profile.profiles_path(), "last": doc.get("last"),
                 "setups": [dict({k: rec.get(k) for k in
                                  ("app", "map", "map_origin", "config", "config_scope",
-                                  "sumo_gui", "engine", "ego", "ego_color", "ego_route",
-                                  "updated", "partial")},
+                                  "sumo_gui", "engine", "ego", "ego_color", "ego_plate",
+                                  "ego_route", "updated", "partial")},
                                 name=name, summary=run_profile.summarize(rec))
                            for name in run_profile.order(doc)
                            for rec in [doc["setups"][name]]]}
@@ -4490,6 +4517,7 @@ def _edit_slots(slots, rec, ctx, cfg, apps, catalog, repo, tag_prefix, args=None
                     rec["engine"] = app["defaults"]["engine"]
                 rec.pop("ego", None)              # the car picked for the app left behind
                 rec.pop("ego_color", None)
+                rec.pop("ego_plate", None)
         elif slot == "map":
             app = ctx.get("app")
             if rec.get("app") != was["app"]:
@@ -4787,6 +4815,7 @@ def _rec_to_args(rec, args):
         else bool(args.sumo_gui)
     args.ego = rec.get("ego")
     args.ego_color = rec.get("ego_color")
+    args.ego_plate = rec.get("ego_plate")     # now the setup's {"text", "style"}
 
 
 def default_config(staged, map_name, setup_app_id, current=None):
@@ -5301,6 +5330,12 @@ def build_parser():
     ap.add_argument("--ego-color", default=None, metavar="R,G,B",
                     help="the ego's paint, instead of the scenario's CarlaSetup.EgoColor "
                          "(e.g. 150,20,30). Saved with the setup")
+    ap.add_argument("--ego-plate", default=None, metavar="TEXT",
+                    help="letters on the ego's licence plate (up to 8), on a library car built with "
+                         "a plate part; \"\" clears it. Saved with the setup")
+    ap.add_argument("--ego-plate-style", default=None, choices=EGO_PLATE_STYLES,
+                    help="the plate's look: a state style, generic, or own (the car's own plate, "
+                         "the default). Saved with the setup")
     ap.add_argument("--app-args", default=None, metavar="ARGS",
                     help="the app's own options, as one string (e.g. \"--egoDepart 29400\"); "
                          "handed to its launch command as COSIM_APP_ARGS")
@@ -6303,6 +6338,11 @@ def main():
             ego["EgoBlueprint"] = args.ego
         if getattr(args, "ego_color", None):
             ego["EgoColor"] = args.ego_color
+        plate = getattr(args, "ego_plate", None)
+        if isinstance(plate, str):           # a flag that no saved setup has taken in yet
+            plate = parse_ego_plate(plate, getattr(args, "ego_plate_style", None))
+        if plate:
+            ego["EgoPlate"] = plate
         if ego:
             run_overlay = _merged(run_overlay, {"CarlaSetup": ego})
     if run_overlay and os.path.isfile(config_yaml):

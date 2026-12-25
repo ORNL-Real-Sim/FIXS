@@ -703,7 +703,7 @@ class RunTab(QWidget):
         return {"name": name, "app": s.get("app") or "",
                 "map": s.get("map") or "", "config": s.get("config"),
                 "sumo_gui": bool(s.get("sumo_gui", True)),
-                "ego": s.get("ego"), "ego_color": s.get("ego_color"),
+                "ego": s.get("ego"), "ego_color": s.get("ego_color"), "plate": s.get("ego_plate"),
                 "ego_route": s.get("ego_route")}
 
     def _on_app_changed(self):
@@ -809,14 +809,14 @@ class RunTab(QWidget):
                      log=self.log_file.isChecked())
         extra.update(self._extra_request())
         b = self.baseline
-        ego, color = (self.car["ego"], self.car["ego_color"]) if self.scen.get("ego_blueprint") \
-            else (None, None)
+        ego, color, plate = (self.car["ego"], self.car["ego_color"], self.car.get("plate")) \
+            if self.scen.get("ego_blueprint") else (None, None, None)
         if b is None:
             # A new setup shows SUMO's window unless told otherwise, so only the
             # "off" answer needs saying.
             return core.RunRequest(app=app, map=map_, config=config,
                                    sumo_gui=None if sumo_gui else False,
-                                   ego=ego, ego_color=color, **extra)
+                                   ego=ego, ego_color=color, plate=plate, **extra)
         return core.RunRequest(
             setup=b["name"],
             app=app if app != b["app"] else None,
@@ -825,6 +825,7 @@ class RunTab(QWidget):
             sumo_gui=sumo_gui if sumo_gui != b["sumo_gui"] else None,
             ego=ego if ego and ego != b.get("ego") else None,
             ego_color=color if color and color != b.get("ego_color") else None,
+            plate=plate if plate and plate != b.get("plate") else None,
             **extra)
 
     def _extra_request(self):
@@ -870,7 +871,7 @@ class RunTab(QWidget):
         b = self.baseline or {}
         self.car = {"ego": saved.get("ego") if saved else b.get("ego"),
                     "ego_color": saved.get("ego_color") if saved else b.get("ego_color"),
-                    "plate": saved.get("plate")}
+                    "plate": saved.get("plate") if saved else b.get("plate")}
         own = self.scen.get("ego_blueprint")
         if not cfg:
             self.car_text.setText(style.note("The scenario is generated for the map on the first run.", self))
@@ -1022,7 +1023,7 @@ class RunTab(QWidget):
             return ""
         text = plate.get("text") or ("FIXS 01" if plate.get("style") else "own letters")
         style_name = {"generic": "plain", None: "the car's own design"}.get(plate.get("style"), plate.get("style"))
-        return f"<br>Plate: {text} ({style_name}) " + style.note("- shown here only", self)
+        return f"<br>Plate: {text} ({style_name}) " + style.note("- in CARLA on a car built with a plate part", self)
 
     def _refresh_car_soon(self):
         """Look again for a picture that was being drawn."""
