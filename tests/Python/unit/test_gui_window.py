@@ -75,7 +75,7 @@ def _own_gui_state(tmp_path, monkeypatch):
 @pytest.fixture
 def win(qapp):
     w = gui_app.MainWindow(engine="run_cosim.py", backend=FakeBackend())
-    _pump(qapp, lambda: w.run_tab.setups and w.machine_tab.info.rowCount())
+    _pump(qapp, lambda: w.run_tab.setups and w.fp)
     yield w
     w.close()
 
@@ -142,6 +142,8 @@ def test_machine_tab_prefills_setup_and_shows_doctor(win, qapp):
     mt.run_doctor()
     _pump(qapp, lambda: mt.tree.topLevelItemCount() == 2)
     assert "warnings" in mt.verdict.text()
+    assert "reachable: not up" in mt.rows["carla"].problem.text()
+    assert not mt.report.isVisibleTo(mt)                  # the full report stays folded
 
 
 def test_log_filter(qapp):
@@ -167,7 +169,7 @@ def test_a_saved_carla_change_reaches_the_run_tab(win, qapp):
                                        "carla_root": "D:/CARLA_0.9.15", "ue4_root": None}
     win.refresh_fingerprint()
     _pump(qapp, lambda: "Packaged" in rt.carla_text.text())
-    assert reloads and "Packaged release" in win.header.text()
+    assert reloads and "Packaged release" in win.header.toolTip()
     assert mt._mode() == "packaged" and mt.carla_root.text() == os.path.normpath("D:/CARLA_0.9.15")
 
 
@@ -178,10 +180,7 @@ def test_switching_carla_mode_keeps_each_folder_and_says_it_is_not_saved(win):
     pkg.setChecked(True)
     assert mt.carla_root.text() == "" and "Not saved" in mt.setup_state.text()
     assert mt.setup_btn.isEnabled()
-    mt.carla_root.setText("D:/CARLA_pkg")
-    mt._edited()
-    from gui import core
-    core.remember_carla_folders("packaged", "D:/CARLA_pkg")
+    mt.known["packaged"] = {"carla_root": "D:/CARLA_pkg"}
     src.setChecked(True)
     assert mt.carla_root.text() == os.path.normpath("C:/carla")       # the saved source folder
     assert "In use" in mt.setup_state.text() and not mt.setup_btn.isEnabled()
@@ -197,3 +196,33 @@ def test_setups_list_is_optional_and_mirrors_the_combo(win):
     rt.setup_box.setCurrentIndex(rt.setup_box.findData("uga_default"))
     assert rt.setup_list.currentItem().data(0x0100) == "uga_default"
     assert rt.request().setup == "uga_default"
+
+
+class TwoControllers(FakeBackend):
+    """A second controller for the MLK maps that offers the same scenario yaml."""
+
+    def list_apps(self, **_):
+        doc = super().list_apps()
+        doc["apps"].append({"id": "mlk_traci", "title": "MLK via TraCI", "maps": ["mlk", "mlk_uturn"],
+                            "launch": "eco_traci.py", "configs": [
+                                {"title": "L2", "source": "s/scen_a.yaml",
+                                 "staged": "C:/fixs/apps/mlk_traci/scen_a.yaml", "engine": "py"}]})
+        return doc
+
+
+def test_a_map_change_picks_a_controller_that_lists_it(win):
+    rt = win.run_tab
+    rt.map_box.setEditText("roosevelt")
+    assert rt.app_box.currentData() == "roosevelt" and rt.map_box.currentText() == "roosevelt"
+    assert "Switched the controller" in rt.setup_note.text()
+
+
+def test_a_controller_change_keeps_the_map_and_the_same_yaml(qapp):
+    w = gui_app.MainWindow(engine="run_cosim.py", backend=TwoControllers())
+    _pump(qapp, lambda: w.run_tab.setups and w.fp)
+    rt = w.run_tab
+    rt.map_box.setEditText("mlk_uturn")
+    rt.app_box.setCurrentIndex(rt.app_box.findData("mlk_traci"))
+    assert rt.map_box.currentText() == "mlk_uturn"
+    assert rt.config_box.currentData() == "C:/fixs/apps/mlk_traci/scen_a.yaml"
+    w.close()

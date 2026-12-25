@@ -22,6 +22,13 @@ class RouteError(Exception):
     pass
 
 
+def heading_word(hx, hy):
+    """'east', 'northeast', ... for a direction in network x/y (y north)."""
+    a = math.degrees(math.atan2(hy, hx)) % 360
+    return ("east", "northeast", "north", "northwest", "west", "southwest", "south",
+            "southeast")[int((a + 22.5) // 45) % 8]
+
+
 def routes_dir():
     return os.path.join(os.path.expanduser("~"), ".fixs", "routes")
 
@@ -180,6 +187,145 @@ class RouteNetwork:
         if best is None or (max_m is not None and best[2] > max_m):
             return None
         return best
+
+    # ------------------------------------------------------------ smart pins
+    def project(self, edge, x, y):
+        """The point of `edge` nearest (x, y), as a candidate dict:
+        edge, x, y, d (metres from (x, y)), frac (along the edge), hx, hy (unit heading)."""
+        sh = self.edges[edge]["shape"]
+        seg = [math.dist(a, b) for a, b in zip(sh[:-1], sh[1:])]
+        total = sum(seg) or 1e-9
+        run, best = 0.0, None
+        for ((ax, ay), (bx, by)), L in zip(zip(sh[:-1], sh[1:]), seg):
+            dx, dy = bx - ax, by - ay
+            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (L * L or 1e-12)))
+            px, py = ax + t * dx, ay + t * dy
+            d = math.hypot(px - x, py - y)
+            if best is None or d < best["d"]:
+                n = L or 1e-9
+                best = {"edge": edge, "x": px, "y": py, "d": d, "frac": (run + t * L) / total,
+                        "hx": dx / n, "hy": dy / n}
+            run += L
+        return best
+
+    def candidates(self, x, y, radius=30.0, limit=8):
+        """Drivable edges within `radius` m of (x, y), nearest first (see project()). Each
+        has 'tier' 0 when it runs along or against the nearest edge - the clicked road, in
+        either direction or carriageway - and 1 for crossing roads."""
+        c = self._cell
+        n = int(radius // c) + 1
+        gx, gy = int(x // c), int(y // c)
+        ids = set()
+        for i in range(gx - n, gx + n + 1):
+            for j in range(gy - n, gy + n + 1):
+                ids |= self._grid.get((i, j), set())
+        out = sorted((self.project(e, x, y) for e in ids), key=lambda k: k["d"])
+        out = [k for k in out if k["d"] <= radius][:limit]
+        if not out:
+            hit = self.snap(x, y)
+            out = [self.project(hit[0], x, y)] if hit else []
+        if out:
+            h0x, h0y = out[0]["hx"], out[0]["hy"]
+            for k in out:
+                k["tier"] = 0 if abs(k["hx"] * h0x + k["hy"] * h0y) >= 0.7 else 1
+        return out
+
+    def opposite(self, cand, radius=40.0):
+        """The nearest edge running against `cand` (a candidate dict) near its point - the
+        other direction of a two-way road - or None on a one-way road."""
+        best = None
+        for k in self.candidates(cand["x"], cand["y"], radius, limit=12):
+            if k["edge"] != cand["edge"] and k["hx"] * cand["hx"] + k["hy"] * cand["hy"] < -0.5:
+                if best is None or k["d"] < best["d"]:
+                    best = k
+        return best
+
+    def _reach(self, a):
+        """{edge: metres entered to reach it} from the end of edge `a`, cached."""
+        cache = self.__dict__.setdefault("_reach_cache", {})
+        if a in cache:
+            return cache[a]
+        dist, heap = {}, [(self.edges[v]["len"], v) for v in self.edges[a]["out"]]
+        heapq.heapify(heap)
+        while heap:
+            d, u = heapq.heappop(heap)
+            if u in dist:
+                continue
+            dist[u] = d
+            for v in self.edges[u]["out"]:
+                if v not in dist:
+                    heapq.heappush(heap, (d + self.edges[v]["len"], v))
+        cache[a] = dist
+        return dist
+
+    def leg_length(self, a, b):
+        """Metres driven from candidate a to candidate b, or None when b cannot be reached
+        (a stop behind the start on the same edge counts as unreachable)."""
+        La, Lb = self.edges[a["edge"]]["len"], self.edges[b["edge"]]["len"]
+        if a["edge"] == b["edge"]:
+            return (b["frac"] - a["frac"]) * La if b["frac"] >= a["frac"] - 1e-6 else None
+        d = self._reach(a["edge"]).get(b["edge"])
+        return None if d is None else (1 - a["frac"]) * La + d - (1 - b["frac"]) * Lb
+
+    def choose(self, options, near_weight=3.0):
+        """One candidate per pin (options: candidate lists in driving order) so that the
+        route through them is shortest, adding `near_weight` metres per metre a pin lands
+        from its click. Returns the chosen candidates, or None if no combination routes."""
+        if not options or any(not o for o in options):
+            return None
+        cost = [k["d"] * near_weight for k in options[0]]
+        back = []
+        for prev, cur in zip(options[:-1], options[1:]):
+            nc, nb = [], []
+            for b in cur:
+                best = (math.inf, None)
+                for i, a in enumerate(prev):
+                    if cost[i] < math.inf:
+                        leg = self.leg_length(a, b)
+                        if leg is not None and cost[i] + leg < best[0]:
+                            best = (cost[i] + leg, i)
+                nc.append(best[0] + b["d"] * near_weight)
+                nb.append(best[1])
+            cost = nc
+            back.append(nb)
+        j = min(range(len(cost)), key=cost.__getitem__)
+        if cost[j] == math.inf:
+            return None
+        picked = [options[-1][j]]
+        for idx in range(len(back) - 1, -1, -1):
+            j = back[idx][j]
+            picked.append(options[idx][j])
+        return picked[::-1]
+
+    def resolve(self, pins, radius=30.0):
+        """Pins in driving order with each free pin moved to the edge that gives the
+        shortest sensible route. A pin is free when it carries its click ('cx', 'cy') and
+        is not 'fixed'. The clicked roads are tried first, then crossing roads too.
+        Returns (pins, ok); ok False means no combination routes."""
+        opts = []
+        for p in pins:
+            if p.get("fixed") or p.get("cx") is None:
+                k = self.project(p["edge"], p["x"], p["y"]) if p.get("edge") in self.edges else None
+                opts.append([dict(k, d=0.0, tier=0)] if k else [])
+            else:
+                opts.append(self.candidates(p["cx"], p["cy"], radius))
+        if len(pins) < 2:
+            picked = [o[0] if o else None for o in opts]
+            ok = all(picked)
+        else:
+            near = [[k for k in o if k["tier"] == 0] or o for o in opts]
+            picked = self.choose(near) or self.choose(opts)
+            ok = picked is not None
+            if not ok:
+                picked = [o[0] if o else None for o in opts]
+        out = []
+        for p, k in zip(pins, picked):
+            q = dict(p)
+            if k is not None:
+                q.update(edge=k["edge"], x=round(k["x"], 2), y=round(k["y"], 2),
+                         hx=round(k["hx"], 4), hy=round(k["hy"], 4))
+            out.append(q)
+        return out, ok
 
     # ------------------------------------------------------------ routing
     def shortest(self, a, b):
