@@ -1067,7 +1067,7 @@ def _input(prompt):
 def sheet_main(sheet=None, *, on_fail=None, yes=False, record=False, app=None, map=None,
                config=None, app_args=None, forwarded=(), root=None, apps=None,
                interactive=None, ask=None, python=None, timeout_s=RUN_WALL_TIMEOUT_S,
-               out=print):
+               pick_ego=None, out=print):
     """run_cosim --batch: pick a sheet, show the plan, ask, then run it. An exit code.
     With `record`, one video of the whole batch."""
     root = root or _app_root()
@@ -1141,6 +1141,12 @@ def sheet_main(sheet=None, *, on_fail=None, yes=False, record=False, app=None, m
             while on_fail is None:
                 ans = ask('[batch] Which? [1-3], Enter = 1: ').strip()
                 on_fail = {'': 'next', '1': 'next', '2': 'retry', '3': 'stop'}.get(ans)
+    # The car belongs to the machine, not the sheet, so one sheet serves every site.
+    if pick_ego and _option_value(list(forwarded), '--ego') is None:
+        ego = pick_ego(planned, not yes)
+        if ego:
+            for p in planned:
+                p['argv'] += ['--ego', ego]
     if not yes and ask('[batch] Start? [Y/n] ').strip().lower() not in ('', 'y', 'yes'):
         out('[batch] cancelled.')
         return 1

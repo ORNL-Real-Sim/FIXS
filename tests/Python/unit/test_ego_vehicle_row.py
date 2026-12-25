@@ -90,3 +90,56 @@ def test_cli_name_resolves_to_the_library_id(monkeypatch):
     monkeypatch.setattr(vcat, "resolve_repo", lambda repo=None, app_root=None: "lib")
     assert run_cosim.resolve_ego("rav4_prime") == RAV4
     assert run_cosim.resolve_ego(RAV4) == RAV4
+
+
+def _setups(monkeypatch, *recs):
+    doc = {"setups": {"s%d" % i: r for i, r in enumerate(recs)}}
+    monkeypatch.setattr(run_profile, "load_doc", lambda: doc)
+    monkeypatch.setattr(run_profile, "order", lambda d: list(d["setups"]))   # s0 is the latest
+
+
+def test_batch_vehicle_defaults_to_the_latest_saved_setup_for_the_app(monkeypatch, tmp_path):
+    installs = []
+    monkeypatch.setattr(import_vehicle, "ensure_for_run",
+                        lambda bp, *a, **k: installs.append((bp, k["interactive"])) or "installed")
+    cfg = {"mode": "packaged", "carla_root": "/c"}
+    planned = [{"app": "roosevelt", "yaml": _yaml(tmp_path)}]
+    _setups(monkeypatch, {"app": "other", "ego": "vehicle.x"}, {"app": "roosevelt", "ego": RAV4})
+    assert run_cosim._batch_ego(planned, False, cfg) == RAV4             # --yes: the saved car
+    assert installs == [(RAV4, False)]                                   # checked before any run
+    _setups(monkeypatch, {"app": "roosevelt", "ego": None}, {"app": "roosevelt", "ego": RAV4})
+    assert run_cosim._batch_ego(planned, False, cfg) is None             # latest chose the scenario's
+    _setups(monkeypatch)
+    assert run_cosim._batch_ego(planned, False, cfg) is None
+    seen = []
+    monkeypatch.setattr(run_cosim, "edit_ego", lambda cur, own, c, ask=None: seen.append((cur, own)) or RAV4)
+    _setups(monkeypatch, {"app": "roosevelt", "ego": RAV4})
+    assert run_cosim._batch_ego(planned, True, cfg) == RAV4 and seen == [(RAV4, EV6)]
+    assert run_cosim._batch_ego([{"app": "roosevelt", "yaml": _yaml(tmp_path, carla=False)}],
+                                True, cfg) is None                       # no CARLA ego: not asked
+
+
+def test_a_batch_gives_every_run_the_picked_vehicle_unless_ego_was_passed(tmp_path, monkeypatch):
+    pytest = __import__("pytest")
+    pytest.importorskip("openpyxl")
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    import app_catalog
+    from CommonLib.fixs import batch
+    scen = tmp_path / "apps" / "demo"
+    scen.mkdir(parents=True)
+    (scen / "c.yaml").write_text("SimulationSetup:\n  TrafficSimulatorPort: 1337\n", encoding="utf-8")
+    monkeypatch.setattr(app_catalog, "apps_home", lambda app_id=None: str(tmp_path / "home" / (app_id or "")))
+    apps = [app_catalog._normalize_app({"id": "demo", "maps": ["m"], "configs": ["c.yaml"]})]
+    sheet = tmp_path / "s.csv"
+    sheet.write_text("app\ndemo\ndemo\n", encoding="utf-8")
+    ran, asked = [], []
+    monkeypatch.setattr(batch, "run_sheet", lambda planned, *a, **k: ran.append(planned) or
+                        [{"status": "ok"} for _ in planned])
+    pick = lambda planned, ask_user: asked.append(ask_user) or RAV4
+    go = lambda **kw: batch.sheet_main(str(sheet), root=str(tmp_path), apps=apps,
+                                       interactive=False, yes=True, pick_ego=pick,
+                                       out=lambda m: None, **kw)
+    assert go() == 0 and asked == [False]
+    assert all(p["argv"][-2:] == ["--ego", RAV4] for p in ran[0]) and len(ran[0]) == 2
+    assert go(forwarded=["--ego", EV6]) == 0 and asked == [False]       # --ego given: not asked
+    assert all(p["argv"].count("--ego") == 1 for p in ran[1])

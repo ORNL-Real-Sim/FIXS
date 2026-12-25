@@ -4937,6 +4937,36 @@ def build_parser():
     return ap
 
 
+def _batch_ego(planned, ask_user, cfg=None, ask=None):
+    """--batch: one vehicle for every run, or None for each scenario's own.
+
+    The default is the vehicle of your latest saved setup for these apps, so a car
+    picked once in row 7 is the batch's too. It is installed here, before any run,
+    because a batch run cannot stop to offer the import."""
+    owns = [o for o in (yaml_ego_blueprint(p.get("yaml")) for p in planned) if o]
+    if not owns:
+        return None
+    own = max(set(owns), key=owns.count)
+    doc = run_profile.load_doc()
+    apps = {p.get("app") for p in planned}
+    latest = next((n for n in run_profile.order(doc) if doc["setups"][n].get("app") in apps), None)
+    saved = doc["setups"][latest].get("ego") if latest else None
+    cfg = cfg if cfg is not None else (env.load_config() or {})
+    if ask_user:
+        ego = edit_ego(saved, own, cfg, ask=ask)
+    else:
+        ego = saved
+        print(f"[batch] vehicle: {ego} (from your saved setup '{latest}')" if ego else
+              "[batch] vehicle: each scenario's own")
+    if ego and cfg.get("mode") in ("source", "packaged"):
+        import import_vehicle
+        state = import_vehicle.ensure_for_run(ego, cfg["carla_root"], cfg["mode"],
+                                              ue4_root=cfg.get("ue4_root"),
+                                              interactive=ask_user, ask=ask or _ask)
+        print(f"[batch] every run drives {ego} ({state} in this CARLA)")
+    return ego
+
+
 def _run_batch(args):
     """run_cosim --batch: the runs a sheet lists, one after another (CommonLib/fixs/batch.py)."""
     cfg = env.load_config()
@@ -4954,7 +4984,7 @@ def _run_batch(args):
         map=args.map, config=args.config, app_args=os.environ.get("COSIM_APP_ARGS"),
         forwarded=batch.strip_options(sys.argv[1:], parser, batch.SHEET_OWNED),
         root=app_catalog.app_root(), apps=app_catalog.load_catalog(),
-        interactive=_stdin_is_console())
+        interactive=_stdin_is_console(), pick_ego=_batch_ego)
 
 
 def main():
