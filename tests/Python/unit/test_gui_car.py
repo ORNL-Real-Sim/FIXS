@@ -199,3 +199,12 @@ def test_run_tab_passes_the_picked_car(qapp, tmp_path, monkeypatch):
     assert "RAV4 Prime" in rt.car_text.text()
     assert "your controller" in rt.driver_text.text() and "SUMO + CARLA" in rt.sims_text.text()
     win.close()
+
+
+def test_the_plate_is_kept_with_the_car_and_shown(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "gui_state_path", lambda: str(tmp_path / "gui_state.json"))
+    a = str(tmp_path / "a.yaml")
+    core.set_car_choice(a, None, None, {"text": "CAVE 1", "style": "CA"})
+    assert core.car_choice(a)["plate"] == {"text": "CAVE 1", "style": "CA"}
+    core.set_car_choice(a, None, None, None)
+    assert core.car_choice(a) == {}
