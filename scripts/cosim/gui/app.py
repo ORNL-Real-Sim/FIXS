@@ -1066,9 +1066,8 @@ class MachineRow(QFrame):
         self.problem.setVisible(False)
         self.edit_btn = QPushButton("Edit")
         self.edit_btn.setCheckable(True)
-        self.edit_btn.setVisible(editor is not None)
         self.edit_btn.toggled.connect(self.open_editor)
-        self.editor = editor
+        self.editor = None
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignTop)
@@ -1079,21 +1078,28 @@ class MachineRow(QFrame):
         texts.addWidget(self.problem)
         head.addLayout(texts, 1)
         head.addWidget(self.edit_btn, 0, Qt.AlignmentFlag.AlignTop)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 8, 4, 10)
-        lay.addLayout(head)
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(4, 8, 4, 10)
+        self.lay.addLayout(head)
+        self.set_editor(editor)
+        self.set_status(None)
+
+    def set_editor(self, editor, label="Edit"):
+        """The widget the Edit button opens under the row (None: the row is read-only)."""
+        self.editor, self.edit_label = editor, label
+        self.edit_btn.setVisible(editor is not None)
+        self.edit_btn.setText(label)
         if editor is not None:
             editor.setVisible(False)
             ed = QHBoxLayout()
             ed.setContentsMargins(18 + 6, 6, 0, 0)
             ed.addWidget(editor)
-            lay.addLayout(ed)
-        self.set_status(None)
+            self.lay.addLayout(ed)
 
     def open_editor(self, on):
         if self.editor is not None:
             self.editor.setVisible(on)
-            self.edit_btn.setText("Close" if on else "Edit")
+            self.edit_btn.setText("Close" if on else self.edit_label)
         if self.edit_btn.isChecked() != on:
             self.edit_btn.setChecked(on)
 
