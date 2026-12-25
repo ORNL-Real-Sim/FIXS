@@ -277,6 +277,23 @@ def set_car_choice(config, ego, ego_color):
     save_gui_state(doc)
 
 
+def route_choice(config, state=None):
+    """The custom ego route file picked in the window for `config`, or None."""
+    return (state if state is not None else load_gui_state()).get("routes", {}).get(
+        os.path.normcase(os.path.abspath(config)) if config else "")
+
+
+def set_route_choice(config, path):
+    doc = load_gui_state()
+    routes = doc.setdefault("routes", {})
+    key = os.path.normcase(os.path.abspath(config)) if config else ""
+    if path:
+        routes[key] = path
+    else:
+        routes.pop(key, None)
+    save_gui_state(doc)
+
+
 # --------------------------------------------------------------------------- #
 # Reading the log
 # --------------------------------------------------------------------------- #

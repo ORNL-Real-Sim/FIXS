@@ -238,6 +238,8 @@ class RunTab(QWidget):
         self.apps, self.maps, self.setups, self.last = [], [], {}, None
         self.vehicles, self.scen, self.sources = [], {}, {}
         self.car = {"ego": None, "ego_color": None}   # picked in the window for this scenario
+        self.route_path = None                          # custom ego route file, or None
+        self._mapdata, self._map_loading, self._thumbs = {}, set(), {}
         self.baseline = None             # the saved setup's values, when one is open
         self._loading = False
         self._build()
@@ -307,6 +309,12 @@ class RunTab(QWidget):
         self.car_btn = QPushButton("Change car…")
         self.car_btn.clicked.connect(self._pick_car)
         self.track_thumb = self._thumb()
+        self.track_btn = QPushButton("Open track ›")
+        self.track_btn.clicked.connect(lambda: self._open_map("track"))
+        self.route_text = QLabel()
+        self.route_text.setWordWrap(True)
+        self.route_btn = QPushButton("Edit route…")
+        self.route_btn.clicked.connect(lambda: self._open_map("route"))
         self.driver_text = QLabel()
         self.driver_text.setWordWrap(True)
         self.sims_text = QLabel()
@@ -317,7 +325,8 @@ class RunTab(QWidget):
         self._row("APPLICATION", None, self.app_box)
         self._row("SCENARIO", None, self.config_box)
         self._row("CAR", self.car_thumb, self.car_text, self.car_btn)
-        self._row("TRACK", self.track_thumb, mapcol)
+        self._row("TRACK", self.track_thumb, mapcol, self.track_btn)
+        self._row("ROUTE", None, self.route_text, self.route_btn)
         self._row("DRIVER", None, self.driver_text)
         self._row("SIMULATORS", None, self.sims_text, sims_btn)
 
@@ -533,7 +542,8 @@ class RunTab(QWidget):
             self.baseline = {"name": name, "app": s.get("app") or "",
                              "map": s.get("map") or "", "config": s.get("config"),
                              "sumo_gui": bool(s.get("sumo_gui", True)),
-                             "ego": s.get("ego"), "ego_color": s.get("ego_color")}
+                             "ego": s.get("ego"), "ego_color": s.get("ego_color"),
+                             "ego_route": s.get("ego_route")}
             self.setup_label.setText(f"{name}  -  changes you run are saved into it")
             if not self._set_combo(self.app_box, self.baseline["app"]):
                 self.app_box.setCurrentIndex(0)
@@ -620,12 +630,13 @@ class RunTab(QWidget):
         b = self.baseline
         ego, color = (self.car["ego"], self.car["ego_color"]) if self.scen.get("ego_blueprint") \
             else (None, None)
+        route = self.route_path
         if b is None:
             # A new setup shows SUMO's window unless told otherwise, so only the
             # "off" answer needs saying.
             return core.RunRequest(app=app, map=map_, config=config,
                                    sumo_gui=None if sumo_gui else False,
-                                   ego=ego, ego_color=color, **extra)
+                                   ego=ego, ego_color=color, ego_route=route, **extra)
         return core.RunRequest(
             setup=b["name"],
             app=app if app != b["app"] else None,
@@ -634,6 +645,8 @@ class RunTab(QWidget):
             sumo_gui=sumo_gui if sumo_gui != b["sumo_gui"] else None,
             ego=ego if ego and ego != b.get("ego") else None,
             ego_color=color if color and color != b.get("ego_color") else None,
+            ego_route=(route if route and route != b.get("ego_route") else
+                       "" if not route and b.get("ego_route") else None),
             **extra)
 
     def _changed(self, *_):
@@ -690,8 +703,99 @@ class RunTab(QWidget):
             self.car_thumb.setText("")
         self.car_text.setText(car)
         self.car_btn.setEnabled(bool(own) and not self.runner.running)
+        self._refresh_track(cfg)
         self.driver_text.setText(self.scen.get("driver") or "")
         self.sims_text.setText(self.scen.get("summary") or "")
+
+    def _map_info(self):
+        name = self.map_box.currentText().strip()
+        return next((m for m in self.maps if m["name"] == name), None)
+
+    def _route(self):
+        """The custom route for this scenario, if it was drawn on the current map."""
+        if not self.route_path:
+            return None
+        try:
+            from . import routing
+            r = routing.EgoRoute.load(self.route_path)
+        except Exception:
+            return None
+        m = self._map_info()
+        return r if m and r.map == m["name"] else None
+
+    def _refresh_track(self, cfg):
+        saved = core.route_choice(cfg) if cfg else None
+        b = self.baseline or {}
+        self.route_path = saved if saved else b.get("ego_route")
+        m = self._map_info()
+        app = self._app() or {}
+        has_files = bool(m and (m.get("xodr") or m.get("net")))
+        self.track_btn.setEnabled(has_files)
+        route = self._route()
+        if self.route_path and route is None:
+            self.route_path = None
+        if route is not None:
+            self.route_text.setText(f"<b>custom</b> · {route.summary()}")
+        elif app.get("custom_route"):
+            self.route_text.setText("the app's own route  <small>(draw your own with Edit route)</small>")
+        else:
+            self.route_text.setText("the app's own route  <small>(this app does not take a custom route)</small>")
+        self.route_btn.setEnabled(bool(m and m.get("net")) and bool(app.get("custom_route"))
+                                  and not self.runner.running)
+        if not has_files:
+            self.track_thumb.setPixmap(QPixmap())
+            self.track_thumb.setText("no map files\nhere yet" if m else "")
+            return
+        data = self._mapdata.get(m["name"])
+        if data is None:
+            self.track_thumb.setText("loading map …")
+            self._load_map(m)
+            return
+        if isinstance(data, Exception):
+            self.track_thumb.setText("map unreadable")
+            return
+        key = (m["name"], self.route_path or "")
+        if key not in self._thumbs:
+            from . import mapview
+            self._thumbs[key] = QPixmap.fromImage(mapview.thumbnail(data, route))
+        self.track_thumb.setPixmap(self._thumbs[key].scaled(
+            self.track_thumb.size(), Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation))
+
+    def _load_map(self, m):
+        if m["name"] in self._map_loading:
+            return
+        self._map_loading.add(m["name"])
+        from . import mapview
+
+        def done(res, name=m["name"]):
+            self._map_loading.discard(name)
+            self._mapdata[name] = res
+            if self._map_info() and self._map_info()["name"] == name:
+                self._refresh_track(self._config())
+        self.win.run_async(lambda: mapview.map_data(m), done)
+
+    def _open_map(self, mode):
+        m = self._map_info()
+        if not m:
+            return
+        from . import mapview
+        data = self._mapdata.get(m["name"])
+        ok, route = (mapview.open_track if mode == "track" else mapview.edit_route)(
+            m, self._route(), parent=self, data=data if not isinstance(data, Exception) else None)
+        if not ok:
+            return
+        current = self._route()
+        if route is None:
+            path = None
+        elif current is not None and route.to_dict() == current.to_dict():
+            path = self.route_path
+        else:
+            path = route.save()
+        cfg = self._config()
+        if cfg:
+            core.set_route_choice(cfg, path)
+        self._changed()
 
     def _pick_car(self):
         own = self.scen.get("ego_blueprint")
@@ -755,7 +859,7 @@ class RunTab(QWidget):
     def _set_running(self, on):
         for w in (self.run_btn, self.setup_list, self.app_box, self.map_box,
                   self.config_box, self.engine_box, self.app_args, self.sumo_gui,
-                  self.sumo_only, self.fast, self.log_file, self.car_btn):
+                  self.sumo_only, self.fast, self.log_file, self.car_btn, self.route_btn):
             w.setEnabled(not on)
         if not on:
             self._sync_app_args()

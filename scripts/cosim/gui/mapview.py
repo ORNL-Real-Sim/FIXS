@@ -818,20 +818,44 @@ class MapDialog(QDialog):
         self.accept()
 
 
-def open_track(map_info, route=None, parent=None):
+def open_track(map_info, route=None, parent=None, data=None):
     """Show the track view; returns (accepted, route) as edit_route does, since the
     dialog can switch to route editing."""
-    return _run(map_info, "track", route, parent)
+    return _run(map_info, "track", route, parent, data)
 
 
-def edit_route(map_info, route=None, parent=None):
+def edit_route(map_info, route=None, parent=None, data=None):
     """Edit the ego route. Returns (accepted, EgoRoute or None); None = the app's own."""
-    return _run(map_info, "route", route, parent)
+    return _run(map_info, "route", route, parent, data)
 
 
-def _run(map_info, mode, route, parent):
+def thumbnail(data, route=None, size=(150, 76)):
+    """A small picture of the map with `route` on it, for the Run tab (UI thread)."""
+    from PySide6.QtGui import QImage
+    view = MapView()
+    view.load(data)
+    view.set_route(route)
+    for p in list(view.pins):
+        view.scene().removeItem(p)
+    a = data.to_scene(data.lo[0], data.hi[1])
+    b = data.to_scene(data.hi[0], data.lo[1])
+    src = QRectF(a, b).normalized()
+    m = max(src.width(), src.height()) * 0.04
+    src.adjust(-m, -m, m, m)
+    w, h = size[0] * 2, size[1] * 2
+    img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(QColor("#E8EAE4"))
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    view.scene().render(p, QRectF(0, 0, w, h), src, Qt.AspectRatioMode.KeepAspectRatio)
+    p.end()
+    view.deleteLater()
+    return img
+
+
+def _run(map_info, mode, route, parent, data=None):
     try:
-        dlg = MapDialog(map_info, mode, route, parent)
+        dlg = MapDialog(map_info, mode, route, parent, data=data)
     except Exception as exc:
         QMessageBox.warning(parent, "FIXS", f"Cannot show this map:\n{exc}")
         return False, route
