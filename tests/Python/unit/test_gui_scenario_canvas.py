@@ -144,3 +144,89 @@ def test_wire_labels_never_sit_on_a_block(canvas, path):
     labels = [wi.label.sceneBoundingRect() for wi in canvas.wire_items.values() if wi.label.text]
     for i, a in enumerate(labels):
         assert not any(a.intersects(b) for b in labels[i + 1:])
+
+
+def test_undo_redo_from_the_bar_and_keys(canvas, qapp, tmp_path):
+    canvas.load(_l2(tmp_path))
+    assert not canvas.undo_btn.isEnabled() and "Nothing to undo" in canvas.undo_btn.toolTip()
+    canvas.set_enabled("carla", False)
+    assert canvas.undo_btn.toolTip().startswith("Undo: switch CARLA off")
+    canvas.undo()
+    assert not canvas.dirty and canvas.items["carla"].block.enabled
+    assert canvas.redo_btn.toolTip().startswith("Redo: switch CARLA off")
+    canvas.redo()
+    assert not canvas.items["carla"].block.enabled
+    canvas.revert()
+    assert not canvas.dirty and canvas.undo_btn.toolTip().startswith("Undo: revert to the file")
+    canvas.undo()
+    assert not canvas.items["carla"].block.enabled
+    canvas.load(_l2(tmp_path))
+    assert not canvas.undo_btn.isEnabled()          # a load starts a fresh history
+
+
+def test_a_typed_field_is_one_undo_step(canvas, qapp, tmp_path):
+    canvas.load(_l2(tmp_path))
+    canvas._set("SimulationSetup", "SimulationEndTime", 3600)
+    assert canvas.undo_btn.toolTip().startswith("Undo: set End time (s) to 3600")
+    canvas.undo()
+    assert canvas.model.get("SimulationSetup", "SimulationEndTime") is None
+
+
+def test_new_from_a_template_asks_where_on_first_save(canvas, qapp, tmp_path, monkeypatch):
+    canvas.new_scenario("sumo_carla")
+    assert canvas.model.path is None and "carla" in canvas.items
+    assert canvas.save_btn.isEnabled() and not canvas.modified.isHidden()
+    target = tmp_path / "mine.yaml"
+    asked = []
+    monkeypatch.setattr(sc.QFileDialog, "getSaveFileName",
+                        lambda _w, _t, start, _f: (asked.append(start), (str(target), ""))[1])
+    got = []
+    canvas.saved.connect(got.append)
+    canvas.save()
+    assert asked[0].endswith("scenario_sumo_carla.yaml")
+    assert got == [str(target)] and canvas.model.path == str(target)
+    assert target.read_text(encoding="utf-8") == next(t[4] for t in sc.sm.TEMPLATES
+                                                      if t[0] == "sumo_carla")
+    assert not canvas.save_btn.isEnabled()
+
+
+def test_duplicate_as_new_keeps_the_edits_and_drops_the_file(canvas, tmp_path):
+    path = _l2(tmp_path)
+    canvas.load(path)
+    canvas.set_enabled("carla", False)
+    canvas.duplicate_as_new()
+    assert canvas.model.path is None and canvas.model.name == "Copy of l2.yaml"
+    assert canvas.model.get("CarlaSetup", "EnableCosimulation") is False
+    assert canvas._suggest == "l2_copy.yaml"
+    with open(path, encoding="utf-8", newline="") as f:
+        assert f.read() == tsm.L2
+
+
+def test_duplicate_block_and_escape(canvas, qapp, tmp_path):
+    canvas.load(_l2(tmp_path))
+    canvas.select("app:4430")
+    canvas.duplicate_block("app:4430")
+    assert canvas.selected == "app:4450" and "app:4450" in canvas.items
+    canvas.deselect()
+    assert canvas.selected is None
+    texts = " ".join(lab.text() for lab in canvas.inspector.widget().findChildren(sc.QLabel))
+    assert "SimulationEndTime" in texts
+    menu = canvas.board_menu(sc.QPointF(0, 0))
+    assert menu.actions()[0].text() == "Add component"
+    assert len(menu.actions()[0].menu().actions()) == len(sc.sm.PALETTE)
+
+
+def test_data_log_says_who_writes_it_and_warns_without_carla(canvas, qapp, tmp_path):
+    p = tmp_path / "log.yaml"
+    p.write_text(tsm.L2 + "DataLogSetup:\n  EnableDataLog: true\n", encoding="utf-8")
+    canvas.load(str(p))
+    assert canvas._bottom_folded
+    canvas.select("datalog")
+    _pump(qapp)
+    texts = " ".join(lab.text() for lab in canvas.inspector.widget().findChildren(sc.QLabel))
+    assert "Written by the CARLA bridge" in texts and "Nothing writes" not in texts
+    canvas.set_enabled("carla", False)
+    _pump(qapp)
+    assert not canvas._bottom_folded and "1 warning" in canvas.bottom.tabText(0)
+    texts = " ".join(lab.text() for lab in canvas.inspector.widget().findChildren(sc.QLabel))
+    assert "Nothing writes this log" in texts

@@ -8,10 +8,11 @@ import html
 import os
 
 from PySide6.QtCore import QMimeData, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QDrag, QFont, QFontDatabase, QFontMetricsF,
+from PySide6.QtGui import (QColor, QDrag, QFont, QFontDatabase, QFontMetricsF, QIcon,
                            QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPalette,
-                           QPen, QShortcut, QTextCursor, QTextFormat)
-from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QFileDialog, QFrame,
+                           QPen, QPixmap, QShortcut, QTextCursor, QTextFormat)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox,
+                               QFileDialog, QFrame,
                                QGraphicsItem, QGraphicsObject, QGraphicsPathItem,
                                QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox,
@@ -216,10 +217,10 @@ class BlockItem(QGraphicsObject):
         p.drawText(QRectF(x, m.pad, avail, m.title_h), Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(b.title, Qt.TextElideMode.ElideRight, int(avail)))
         p.setFont(m.font)
-        p.setPen(QColor("#CBD5E1") if hub else style.muted(cv))
+        p.setPen(QColor("#CBD5E1") if hub else style.warn_color(cv) if b.warn else style.muted(cv))
         sub_r = QRectF(x, m.pad + m.title_h + 2, m.bw - x - 10, m.sub_h)
         p.drawText(sub_r, Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(
-            b.subtitle, Qt.TextElideMode.ElideRight, int(sub_r.width())))
+            b.warn or b.subtitle, Qt.TextElideMode.ElideRight, int(sub_r.width())))
         if badge:
             p.setOpacity(1.0)
             r = QRectF(m.bw - 10 - bw_, m.pad + (m.title_h - m.sub_h) / 2, bw_, m.sub_h)
@@ -332,6 +333,7 @@ class WireItem(QGraphicsPathItem):
 
 class Board(QGraphicsView):
     dropped = Signal(str, QPointF)
+    emptyMenu = Signal(QPointF, object)      # scene point, screen point
     deleteRequested = Signal()
     navigated = Signal()
     resized = Signal()
@@ -344,7 +346,7 @@ class Board(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setFrameShape(QFrame.Shape.NoFrame)
         self.setToolTip("")
         self.toast = QLabel(self)
         self.toast.setWordWrap(True)
@@ -352,20 +354,26 @@ class Board(QGraphicsView):
         self._toast_timer = QTimer(self, singleShot=True, interval=6000)
         self._toast_timer.timeout.connect(self.toast.hide)
 
-    def show_toast(self, text):
-        warn = style.warn_color(self)
+    def show_toast(self, text, warn=True, ms=6000):
+        edge = style.warn_color(self) if warn else self.palette().color(QPalette.ColorRole.Mid)
         self.toast.setStyleSheet(
             f"background:{self.palette().color(QPalette.ColorRole.Window).name()};"
             f"color:{self.palette().color(QPalette.ColorRole.WindowText).name()};"
-            f"border:1px solid {warn.name()}; border-radius:6px; padding:6px 10px;")
+            f"border:1px solid {edge.name()}; border-radius:6px; padding:6px 10px;")
         self.toast.setText(text)
-        w = min(self.viewport().width() - 24, 460)
-        self.toast.setFixedWidth(max(w, 120))
+        self.toast.setMinimumWidth(0)
+        self.toast.setMaximumWidth(16777215)
+        self.toast.setWordWrap(False)
         self.toast.adjustSize()
+        w = max(min(self.viewport().width() - 24, 460), 120)
+        if self.toast.width() > w:
+            self.toast.setWordWrap(True)
+            self.toast.setFixedWidth(w)
+            self.toast.adjustSize()
         self.toast.move((self.width() - self.toast.width()) // 2, 10)
         self.toast.show()
         self.toast.raise_()
-        self._toast_timer.start()
+        self._toast_timer.start(ms)
 
     def drawBackground(self, p, rect):
         pal = self.palette()
@@ -406,6 +414,12 @@ class Board(QGraphicsView):
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         self.resized.emit()
+
+    def contextMenuEvent(self, ev):
+        if self.itemAt(ev.pos()) is not None:
+            super().contextMenuEvent(ev)
+        else:
+            self.emptyMenu.emit(self.mapToScene(ev.pos()), ev.globalPos())
 
     def dragEnterEvent(self, ev):
         if ev.mimeData().hasFormat(MIME):
@@ -499,12 +513,12 @@ class PathLabel(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.path = ""
+        self.path, self.name = "", ""
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
-    def set_path(self, path):
-        self.path = path or ""
-        self.setToolTip(self.path)
+    def set_path(self, path, name=""):
+        self.path, self.name = path or "", name
+        self.setToolTip(self.path or "Not saved yet: Save asks where to write it")
         self.update()
 
     def sizeHint(self):
@@ -515,7 +529,7 @@ class PathLabel(QWidget):
 
     def paintEvent(self, _ev):
         p = QPainter(self)
-        name = os.path.basename(self.path) if self.path else "(not saved yet)"
+        name = os.path.basename(self.path) if self.path else (self.name or "New scenario")
         folder = os.path.dirname(self.path)
         bold = QFont(self.font())
         bold.setBold(True)
@@ -531,67 +545,60 @@ class PathLabel(QWidget):
             p.setPen(style.muted(self))
             p.drawText(x, 0, w - x, self.height(), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText("in " + folder, Qt.TextElideMode.ElideMiddle, w - x))
+        elif not self.path and x < w - 40:
+            p.setFont(self.font())
+            p.setPen(style.muted(self))
+            p.drawText(x, 0, w - x, self.height(), Qt.AlignmentFlag.AlignVCenter, "new, no file yet")
+
+
+def kind_icon(kind, size):
+    """The block colour bar as a menu icon."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(KIND_COLOR.get(kind, "#64748B")))
+    p.drawRoundedRect(QRectF(size * 0.35, size * 0.1, size * 0.3, size * 0.8), 2, 2)
+    p.end()
+    return QIcon(pm)
 
 
 class PaletteDelegate(QStyledItemDelegate):
-    """Palette entries drawn like the blocks: colour bar, title, purpose."""
-    PAD = 6
-
-    def _text_w(self, width):
-        return width - 8 - 22 - self.PAD
+    """One line per component: colour bar, title, and a muted note once it is on the board."""
+    PAD = 5
 
     def sizeHint(self, opt, idx):
         view = self.parent()
-        width = view.viewport().width()
-        fm = view.fontMetrics()
-        bold = QFont(view.font())
-        bold.setBold(True)
-        th = QFontMetricsF(bold).height()
-        purpose = idx.data(Qt.ItemDataRole.UserRole + 2) or ""
-        ph = fm.boundingRect(0, 0, max(40, self._text_w(width)), 1000,
-                             Qt.TextFlag.TextWordWrap, purpose).height()
-        return QSize(width, round(2 * self.PAD + th + 1 + ph + 6))
+        return QSize(view.viewport().width(), view.fontMetrics().height() + 2 * self.PAD + 4)
 
     def paint(self, p, opt, idx):
         view = self.parent()
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         pal = view.palette()
-        r = QRectF(opt.rect).adjusted(4, 3, -4, -3)
-        hover = bool(opt.state & QStyle.StateFlag.State_MouseOver)
-        sel = bool(opt.state & QStyle.StateFlag.State_Selected)
-        base = pal.color(QPalette.ColorRole.Base)
-        fill = style._mix(base, pal.color(QPalette.ColorRole.Highlight), 0.18) if (hover or sel) else base
-        p.setPen(QPen(pal.color(QPalette.ColorRole.Mid), 1))
-        p.setBrush(fill)
-        p.drawRoundedRect(r, 7, 7)
-        color = QColor(KIND_COLOR.get(idx.data(Qt.ItemDataRole.UserRole + 3), "#64748B"))
+        r = QRectF(opt.rect).adjusted(2, 1, -2, -1)
+        if opt.state & (QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_Selected):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(style._mix(pal.color(QPalette.ColorRole.Window),
+                                  pal.color(QPalette.ColorRole.Highlight), 0.22))
+            p.drawRoundedRect(r, 5, 5)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(color)
-        p.drawRoundedRect(QRectF(r.left() + 7, r.top() + 7, 5, r.height() - 14), 2.5, 2.5)
-        x = r.left() + 22
-        tw = r.right() - x - self.PAD
-        bold = QFont(view.font())
-        bold.setBold(True)
-        p.setFont(bold)
-        th = p.fontMetrics().height()
+        p.setBrush(QColor(KIND_COLOR.get(idx.data(Qt.ItemDataRole.UserRole + 3), "#64748B")))
+        p.drawRoundedRect(QRectF(r.left() + 6, r.top() + 6, 4, r.height() - 12), 2, 2)
+        x = r.left() + 18
         status = idx.data(Qt.ItemDataRole.UserRole + 4) or ""
         p.setFont(view.font())
         sw = p.fontMetrics().horizontalAdvance(status) if status else 0
         if status:
             p.setPen(style.muted(view))
-            p.drawText(QRectF(r.right() - self.PAD - sw, r.top() + self.PAD, sw, th),
+            p.drawText(QRectF(r.right() - self.PAD - sw, r.top(), sw, r.height()),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, status)
-        p.setFont(bold)
-        p.setPen(pal.color(QPalette.ColorRole.Text))
-        title = idx.data(Qt.ItemDataRole.UserRole + 1) or ""
-        avail = tw - (sw + 8 if status else 0)
-        p.drawText(QRectF(x, r.top() + self.PAD, avail, th), Qt.AlignmentFlag.AlignVCenter,
-                   p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, int(avail)))
-        p.setFont(view.font())
-        p.setPen(style.muted(view))
-        p.drawText(QRectF(x, r.top() + self.PAD + th + 1, tw, r.height()),
-                   Qt.TextFlag.TextWordWrap, idx.data(Qt.ItemDataRole.UserRole + 2) or "")
+        avail = r.right() - self.PAD - x - (sw + 6 if status else 0)
+        p.setPen(pal.color(QPalette.ColorRole.WindowText))
+        p.drawText(QRectF(x, r.top(), avail, r.height()), Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(idx.data(Qt.ItemDataRole.UserRole + 1) or "",
+                                              Qt.TextElideMode.ElideRight, int(avail)))
         p.restore()
 
 
@@ -604,9 +611,10 @@ class Palette(QListWidget):
         self.setMouseTracking(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setItemDelegate(PaletteDelegate(self))
         self.viewport().setAutoFillBackground(False)
+        self.setAutoFillBackground(False)
         for kind, block_kind, title, purpose in sm.PALETTE:
             it = QListWidgetItem()
             it.setData(Qt.ItemDataRole.UserRole, kind)
@@ -619,15 +627,19 @@ class Palette(QListWidget):
         self.itemDoubleClicked.connect(lambda it: self.activatedKind.emit(
             it.data(Qt.ItemDataRole.UserRole)))
 
+    def ideal_width(self):
+        fm = self.fontMetrics()
+        return round(max(fm.horizontalAdvance(t[2]) for t in sm.PALETTE)
+                     + fm.horizontalAdvance("in use") + 40)
+
+    def sizeHint(self):
+        return QSize(self.ideal_width(), self.count() * (self.fontMetrics().height() + 14))
+
     def set_status(self, status):
         for i in range(self.count()):
             it = self.item(i)
             it.setData(Qt.ItemDataRole.UserRole + 4, status.get(it.data(Qt.ItemDataRole.UserRole), ""))
         self.viewport().update()
-
-    def resizeEvent(self, ev):
-        super().resizeEvent(ev)
-        self.scheduleDelayedItemsLayout()
 
     def startDrag(self, _actions):
         it = self.currentItem()
@@ -661,23 +673,31 @@ class ScenarioCanvas(QWidget):
         self._run_path = None
         self._open_groups = set()
         self._shown_changes = set()
+        self._suggest, self._last_dir = "", ""
         self._build()
         self.show_empty("No scenario yaml yet.")
 
     # ------------------------------------------------------------------ layout
     def _build(self):
-        self.title_label = style.heading("Scenario", 2)
-        self.title_label.setWordWrap(False)
+        self.new_btn = self._tool("New", "Start a new scenario from a template, or as a copy "
+                                         "of this one")
+        menu = QMenu(self.new_btn)
+        menu.setToolTipsVisible(True)
+        for key, title, what, _file, _text in sm.TEMPLATES:
+            act = menu.addAction(f"{title}\t{what}", lambda k=key: self.new_scenario(k))
+            act.setToolTip(what)
+        menu.addSeparator()
+        self.dup_act = menu.addAction("Duplicate this scenario as a new one",
+                                      self.duplicate_as_new)
+        self.new_btn.setMenu(menu)
+        self.new_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.open_btn = self._tool("Open...", "Open another scenario yaml", self.open_dialog)
         self.path_label = PathLabel()
         self.modified = QLabel("● Unsaved changes")
         self.modified.setStyleSheet(f"color:{style.warn_color(self).name()};")
-        self.open_btn = self._button("Open...", self.open_dialog, "Open another scenario yaml",
-                                     flat=True)
-        self.saveas_btn = self._button("Save as...", self.save_as,
-                                       "Write the edited scenario to a new file", flat=True)
-        self.editor_btn = self._button("Text editor", self._open_in_editor,
-                                       "Open the yaml in your text editor", flat=True)
-        self.revert_btn = self._button("Revert", self.revert, "")
+        self.undo_btn = self._tool("Undo", "", self.undo)
+        self.redo_btn = self._tool("Redo", "", self.redo)
+        self.revert_btn = self._button("Revert", self.revert, "", flat=True)
         self.save_btn = self._button("Save", self.save, "")
         self.save_btn.setObjectName("primary")
         acc, txt = style.accent(self), self.palette().color(QPalette.ColorRole.HighlightedText)
@@ -686,30 +706,45 @@ class ScenarioCanvas(QWidget):
             f" border:1px solid {acc.darker(120).name()}; border-radius:4px; padding:4px 18px;"
             f" font-weight:600; }}"
             f"QPushButton#primary:enabled:hover {{ background:{acc.lighter(115).name()}; }}")
+        self.more_btn = self._tool("More", "Save as, or open the yaml in your text editor")
+        more = QMenu(self.more_btn)
+        self.saveas_act = more.addAction("Save as...", self.save_as)
+        self.editor_act = more.addAction("Open in text editor", self._open_in_editor)
+        self.more_btn.setMenu(more)
+        self.more_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.use_btn = self._button("Use in Run tab", self.use_in_run,
                                     "Save, then make this the scenario the Run tab runs")
         self.run_note = QLabel()
-        sep = self.sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.VLine)
-        sep.setFrameShadow(QFrame.Shadow.Sunken)
         top = QHBoxLayout()
+        top.setContentsMargins(2, 0, 2, 0)
         top.setSpacing(6)
-        top.addWidget(self.title_label)
-        top.addSpacing(6)
+        top.addWidget(self.new_btn)
+        top.addWidget(self.open_btn)
+        top.addSpacing(10)
         top.addWidget(self.path_label, 1)
-        top.addStretch(0)
         top.addWidget(self.modified)
-        top.addSpacing(8)
-        for w in (self.open_btn, self.saveas_btn, self.editor_btn, sep, self.revert_btn,
-                  self.save_btn, self.use_btn, self.run_note):
+        top.addSpacing(12)
+        for w in (self.undo_btn, self.redo_btn):
             top.addWidget(w)
-        QShortcut(QKeySequence.StandardKey.Save, self, self.save,
-                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        top.addSpacing(12)
+        for w in (self.revert_btn, self.save_btn, self.more_btn):
+            top.addWidget(w)
+        top.addSpacing(6)
+        top.addWidget(self.use_btn)
+        top.addWidget(self.run_note)
+        ctx = Qt.ShortcutContext.WidgetWithChildrenShortcut
+        for keys, slot in ((QKeySequence.StandardKey.Save, self.save),
+                           (QKeySequence.StandardKey.Undo, self.undo),
+                           (QKeySequence("Ctrl+Y"), self.redo),
+                           (QKeySequence("Ctrl+Shift+Z"), self.redo),
+                           (QKeySequence(Qt.Key.Key_Escape), self.deselect)):
+            QShortcut(keys, self, slot, context=ctx)
 
         self.scene = QGraphicsScene(self)
         self.scene.selectionChanged.connect(self._on_selection)
         self.board = Board(self.scene)
         self.board.dropped.connect(self._on_drop)
+        self.board.emptyMenu.connect(self._board_menu)
         self.board.deleteRequested.connect(self.delete_selected)
         self.board.navigated.connect(self._on_navigated)
         self.board.resized.connect(self._on_board_resized)
@@ -717,15 +752,34 @@ class ScenarioCanvas(QWidget):
 
         self.palette_list = Palette()
         self.palette_list.activatedKind.connect(lambda k: self._on_drop(k, None))
-        pal_box = QWidget()
-        pl = QVBoxLayout(pal_box)
-        pl.setContentsMargins(0, 0, 0, 0)
-        cap = style.caption("Drag onto the board to add")
-        cap.setWordWrap(True)
-        cap.setToolTip("Or double-click a component")
-        pl.addWidget(cap)
-        pl.addWidget(self.palette_list, 1)
-        pal_box.setMinimumWidth(160)
+        self.strip = QWidget()
+        pl = QVBoxLayout(self.strip)
+        pl.setContentsMargins(0, 2, 6, 0)
+        pl.setSpacing(2)
+        head = QHBoxLayout()
+        cap = style.caption("Add")
+        cap.setToolTip("Drag a component onto the board, or double-click it")
+        head.addWidget(cap, 1)
+        fold = self._tool("«", "Hide the component list (right-click the board to add)",
+                          lambda: self._fold_strip(True))
+        head.addWidget(fold)
+        pl.addLayout(head)
+        pl.addWidget(self.palette_list)
+        pl.addStretch(1)
+        self.strip.setFixedWidth(self.palette_list.ideal_width() + 6)
+        self.rail = self._tool("+", "Show the components to add", lambda: self._fold_strip(False))
+        big = self.rail.font()
+        big.setPointSizeF(big.pointSizeF() + 4)
+        self.rail.setFont(big)
+        self.rail.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.rail.hide()
+        self.mid = QWidget()
+        ml = QHBoxLayout(self.mid)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setSpacing(0)
+        ml.addWidget(self.strip)
+        ml.addWidget(self.rail, 0, Qt.AlignmentFlag.AlignTop)
+        ml.addWidget(self.board, 1)
 
         self.inspector = QScrollArea()
         self.inspector.setWidgetResizable(True)
@@ -735,14 +789,16 @@ class ScenarioCanvas(QWidget):
 
         self.preview = QPlainTextEdit(readOnly=True)
         self.preview.setFont(_mono())
+        self.preview.setFrameShape(QFrame.Shape.NoFrame)
         self.preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.checks_list = QListWidget()
+        self.checks_list.setFrameShape(QFrame.Shape.NoFrame)
         self.checks_list.setWordWrap(True)
         self.checks_list.itemClicked.connect(
             lambda it: self.select(it.data(Qt.ItemDataRole.UserRole)))
         prev = QWidget()
         pvl = QVBoxLayout(prev)
-        pvl.setContentsMargins(4, 4, 4, 4)
+        pvl.setContentsMargins(4, 4, 4, 0)
         pvl.addWidget(style.help_label("What Save writes. The lines your edits change are "
                                        "highlighted; every other line, comments included, "
                                        "stays exactly as it was."))
@@ -760,14 +816,9 @@ class ScenarioCanvas(QWidget):
         self.bottom.tabBarClicked.connect(lambda _i: self._bottom_folded and self._fold_bottom(False))
         self.bottom.currentChanged.connect(self._on_bottom_tab)
         self._bottom_folded = False
+        self._problems = 0
         self.bottom.setMinimumHeight(90)
 
-        self.mid = QSplitter(Qt.Orientation.Horizontal)
-        self.mid.addWidget(pal_box)
-        self.mid.addWidget(self.board)
-        self.mid.setStretchFactor(1, 1)
-        self.mid.setCollapsible(1, False)
-        self.mid.setSizes([185, 600])
         self.split = QSplitter(Qt.Orientation.Vertical)
         self.split.addWidget(self.mid)
         self.split.addWidget(self.bottom)
@@ -806,8 +857,22 @@ class ScenarioCanvas(QWidget):
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.editor)
         lay = QVBoxLayout(self)
+        lay.setSpacing(8)
         lay.addLayout(top)
         lay.addWidget(self.stack, 1)
+
+    def _tool(self, text, tip, slot=None):
+        b = QToolButton()
+        b.setText(text)
+        b.setToolTip(tip)
+        b.setAutoRaise(True)
+        if slot is not None:
+            b.clicked.connect(lambda _c=False: slot())
+        return b
+
+    def _fold_strip(self, fold):
+        self.strip.setVisible(not fold)
+        self.rail.setVisible(fold)
 
     def _button(self, text, slot, tip, flat=False):
         b = QPushButton(text)
@@ -870,19 +935,25 @@ class ScenarioCanvas(QWidget):
         if i == 1 and not self._bottom_folded and self.split.sizes()[1] < total * 0.4:
             self.split.setSizes([round(total * 0.55), round(total * 0.45)])
 
+    def _bar_h(self):
+        return self.bottom.tabBar().sizeHint().height() + 2
+
     def _fold_bottom(self, fold):
         self._bottom_folded = fold
-        bar_h = self.bottom.tabBar().sizeHint().height() + 2
-        total = sum(self.split.sizes())
+        bar_h = self._bar_h()
+        total = sum(self.split.sizes()) or self.split.height()
         if fold:
-            self._bottom_h = self.split.sizes()[1]
+            if self.split.sizes()[1] > bar_h:
+                self._bottom_h = self.split.sizes()[1]
             self.bottom.setMinimumHeight(bar_h)
             self.bottom.setMaximumHeight(bar_h)
             self.split.setSizes([total - bar_h, bar_h])
         else:
             self.bottom.setMaximumHeight(16777215)
             self.bottom.setMinimumHeight(90)
-            h = max(getattr(self, "_bottom_h", 140), 110)
+            h = max(getattr(self, "_bottom_h", 150), 110)
+            if self.bottom.currentIndex() == 1:
+                h = max(h, round(total * 0.45))
             self.split.setSizes([total - h, h])
         self.fold_btn.setText("Show" if fold else "Hide")
 
@@ -892,8 +963,8 @@ class ScenarioCanvas(QWidget):
         self._run_path = None
         self.empty_title.setText(text if "<" not in text else "")
         self.empty_label.setText(("" if "<" not in text else f"<p>{text}</p>")
-                                 + "Pick a scenario on the Run tab, or open any scenario yaml "
-                                   "to see and edit it here.")
+                                 + "Pick a scenario on the Run tab, open any scenario yaml, "
+                                   "or start a new one with New.")
         self.stack.setCurrentWidget(self.empty)
         self._update_bar()
 
@@ -908,21 +979,52 @@ class ScenarioCanvas(QWidget):
             else:
                 QMessageBox.warning(self, "FIXS", f"Could not read {path}:\n{exc}")
             return False
-        self.model = model
         if as_run:
             self._run_path = path
-        blocks, wires = self.model.graph()
-        self.positions = self.m.layout(blocks, wires)
-        self.positions.update(sm.load_layout(path))
+        self._show_model(model)
+        return True
+
+    def _show_model(self, model, positions=None, suggest=""):
+        """Put `model` on the board; a model without a file suggests `suggest` on Save."""
+        self.model = model
+        self._suggest = suggest
+        blocks, wires = model.graph()
+        self.positions = dict(positions) if positions else self.m.layout(blocks, wires)
+        if model.path:
+            self._last_dir = os.path.dirname(model.path)
+            if positions is None:
+                self.positions.update(sm.load_layout(model.path))
         self.scene.clear()
         self.items, self.wire_items, self.selected = {}, {}, None
         self._shown_changes = set()
         self.stack.setCurrentWidget(self.editor)
         self.refresh(rebuild_inspector=True)
+        self._problems = self._problem_count()
+        self._fold_bottom(not self._problems)
         self._auto_fit = True
         QTimer.singleShot(0, self._size_panes)
         QTimer.singleShot(0, self.fit_board)
-        return True
+
+    def new_scenario(self, key):
+        if not self.confirm_discard():
+            return
+        t = next(t for t in sm.TEMPLATES if t[0] == key)
+        self._show_model(sm.ScenarioModel.new(key), suggest=t[3])
+
+    def duplicate_as_new(self):
+        """The scenario as it is now, edits included, as a new one with no file yet."""
+        if self.model is None:
+            return
+        self._flush_edits()
+        try:
+            copy = sm.ScenarioModel(self.model.rendered())
+        except sm.ModelError as exc:
+            QMessageBox.warning(self, "FIXS", f"Could not copy the scenario:\n{exc}")
+            return
+        base = os.path.splitext(os.path.basename(self.model.path))[0] if self.model.path \
+            else os.path.splitext(self._suggest or "scenario")[0]
+        copy.name = f"Copy of {os.path.basename(self.model.path) if self.model.path else self.model.name}"
+        self._show_model(copy, self.positions, f"{base}_copy.yaml")
 
     def tidy(self):
         if self.model is None:
@@ -933,12 +1035,11 @@ class ScenarioCanvas(QWidget):
         self.fit_board()
 
     def _size_panes(self):
-        """First real layout: a short checks strip and a 330 px inspector."""
+        """First real layout: the checks strip and a 330 px inspector."""
         if getattr(self, "_sized", False) or self.split.height() < 300:
             return
         self._sized = True
-        total = sum(self.split.sizes())
-        self.split.setSizes([total - 140, 140])
+        self._fold_bottom(self._bottom_folded)
         w = sum(self.outer.sizes())
         self.outer.setSizes([w - 330, 330])
         if self._auto_fit:
@@ -965,7 +1066,8 @@ class ScenarioCanvas(QWidget):
             QTimer.singleShot(0, self.fit_board if self._auto_fit else self._place_zoom_bar)
 
     def open_dialog(self):
-        start = os.path.dirname(self.model.path) if self.model and self.model.path else ""
+        start = os.path.dirname(self.model.path) if self.model and self.model.path else \
+            getattr(self, "_last_dir", "")
         path, _ = QFileDialog.getOpenFileName(self, "Scenario yaml", start,
                                               "Scenario yaml (*.yaml *.yml)")
         if path and self.confirm_discard():
@@ -975,11 +1077,15 @@ class ScenarioCanvas(QWidget):
     def dirty(self):
         return bool(self.model and self.model.dirty)
 
+    def _display_name(self):
+        m = self.model
+        return os.path.basename(m.path) if m and m.path else (m.name if m and m.name else "the new scenario")
+
     def confirm_discard(self):
         if not self.dirty:
             return True
         ans = QMessageBox.question(
-            self, "FIXS", f"Discard the unsaved changes to {os.path.basename(self.model.path)}?",
+            self, "FIXS", f"Discard the unsaved changes to {self._display_name()}?",
             QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
         return ans == QMessageBox.StandardButton.Discard
 
@@ -993,6 +1099,7 @@ class ScenarioCanvas(QWidget):
         blocks, wires = self.model.graph()
         ids = {b.id for b in blocks}
         gone = [k for k in self.items if k not in ids]
+        added = [k for k in ids if k not in self.items] if self.items else []
         for b in blocks:
             if b.id not in self.positions:
                 twin = next((g for g in gone if self.items[g].block.kind == b.kind), None)
@@ -1027,6 +1134,9 @@ class ScenarioCanvas(QWidget):
             rebuild_inspector = True
         r = self.scene.itemsBoundingRect()
         self.scene.setSceneRect(r.adjusted(-1500, -1000, 1500, 1000))
+        if added:
+            QTimer.singleShot(0, self.fit_board if self._auto_fit else
+                              lambda k=added[0]: k in self.items and self.board.ensureVisible(self.items[k], 40, 40))
         self._refresh_text()
         self._refresh_palette(blocks)
         if rebuild_inspector:
@@ -1036,12 +1146,14 @@ class ScenarioCanvas(QWidget):
     def _block_tip(self, b):
         state = ("Switched off: kept in the yaml, unused by a run." if not b.enabled else
                  "Always part of a scenario." if b.fixed else "On.")
+        warn = f"<br>{style.span(html.escape(b.warn.capitalize()), style.warn_color(self))}" \
+            if b.warn else ""
         return (f"<b>{html.escape(b.title)}</b> · {html.escape(b.subtitle)}<br>"
-                f"{sm.PURPOSE.get(b.kind, '')}<br>{state}")
+                f"{sm.PURPOSE.get(b.kind, '')}<br>{state}{warn}")
 
     def _wire_tip(self, w):
         if w.side:
-            return "A fixed link"
+            return "The CARLA bridge writes this log" if w.id == "w:datalog" else "A fixed link"
         kinds = sorted({r[1] for r in w.refs}, key=sm.SUB_KEYS.index)
         what = ", ".join(SUB_GROUP[k][0].lower() for k in kinds) or "nothing yet"
         name = self.items[w.b].block.title if w.b in self.items else w.b
@@ -1134,23 +1246,44 @@ class ScenarioCanvas(QWidget):
             self.checks_list.addItem(it)
         parts = [f"{counts[k]} {k}{'s' if counts[k] != 1 else ''}"
                  for k in ("error", "warning") if counts.get(k)]
-        self.bottom.setTabText(0, "Checks: " + (", ".join(parts) if parts else "no problems"))
+        passed = counts.get("ok", 0)
+        self.bottom.setTabText(0, "Checks: " + (", ".join(parts) if parts else
+                                                f"no problems ({passed} passed)"))
         worst = "error" if counts.get("error") else "warning" if counts.get("warning") else "ok"
         self.bottom.tabBar().setTabTextColor(0, _level_color(worst, self))
+        problems = self._problem_count()
+        if problems > self._problems and self._bottom_folded:   # a new problem: show it
+            self.bottom.setCurrentIndex(0)
+            self._fold_bottom(False)
+        self._problems = problems
+
+    def _problem_count(self):
+        return sum(1 for c in getattr(self, "checks", []) if c[0] in ("error", "warning"))
 
     def _update_bar(self):
         m = self.model
         path = m.path if m else ""
-        self.path_label.set_path(path)
+        self.path_label.set_path(path, m.name if m else "")
         self.path_label.setVisible(m is not None)
-        self.modified.setVisible(self.dirty)
-        for b, why in ((self.save_btn, "Write your changes into the file, in place (Ctrl+S)"),
-                       (self.revert_btn, "Throw your changes away and go back to the file")):
-            b.setEnabled(self.dirty)
-            b.setToolTip(why if self.dirty else "Nothing to do: no changes since the file was read")
-        self.saveas_btn.setEnabled(m is not None)
-        self.editor_btn.setEnabled(bool(path) and os.path.isfile(path))
-        for w in (self.saveas_btn, self.editor_btn, self.revert_btn, self.save_btn, self.sep):
+        new = bool(m and not path)
+        self.modified.setText("● Not saved yet" if new else "● Unsaved changes")
+        self.modified.setVisible(self.dirty or new)
+        self.save_btn.setEnabled(self.dirty or new)
+        self.save_btn.setToolTip("Choose where to write the new scenario (Ctrl+S)" if new else
+                                 "Write your changes into the file, in place (Ctrl+S)" if self.dirty
+                                 else "Nothing to do: no changes since the file was read")
+        self.revert_btn.setEnabled(self.dirty)
+        self.revert_btn.setToolTip(("Go back to the template" if new else
+                                    "Throw your changes away and go back to the file")
+                                   + " (Undo brings them back)" if self.dirty else
+                                   "Nothing to revert: no changes")
+        for b, label, what, keys in ((self.undo_btn, m.undo_label if m else None, "Undo", "Ctrl+Z"),
+                                     (self.redo_btn, m.redo_label if m else None, "Redo", "Ctrl+Y")):
+            b.setEnabled(bool(label))
+            b.setToolTip(f"{what}: {label} ({keys})" if label else f"Nothing to {what.lower()}")
+        self.editor_act.setEnabled(bool(path) and os.path.isfile(path))
+        self.dup_act.setEnabled(m is not None)
+        for w in (self.undo_btn, self.redo_btn, self.revert_btn, self.save_btn, self.more_btn):
             w.setVisible(m is not None)
         same = bool(m and path and self._run_path
                     and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(self._run_path)))
@@ -1159,6 +1292,56 @@ class ScenarioCanvas(QWidget):
         self.run_note.setText(style.span("✓", style.ok_color(self)) + " " +
                               style.note("The Run tab runs this file", self))
         self.dirtyChanged.emit(self.dirty)
+
+    # ------------------------------------------------------------------ history
+    def _flush_edits(self):
+        """Commit a text field still being typed in, so Save and Undo see it."""
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QLineEdit) and self.isAncestorOf(fw):
+            fw.editingFinished.emit()
+
+    def undo(self):
+        self._history(self.model.undo if self.model else None, "Undone")
+
+    def redo(self):
+        self._history(self.model.redo if self.model else None, "Redone")
+
+    def _history(self, step, verb):
+        if step is None:
+            return
+        self._flush_edits()
+        label = step()
+        if label:
+            self.refresh(rebuild_inspector=True)
+            self.board.show_toast(f"{verb}: {html.escape(label)}", warn=False, ms=2500)
+
+    def deselect(self):
+        if self.model is not None and self.selected is not None:
+            self.scene.clearSelection()
+            self.selected = None
+            self._build_inspector()
+
+    def _board_menu(self, scene_pos, screen_pos):
+        if self.model is not None:
+            self.board_menu(scene_pos).exec(screen_pos)
+
+    def board_menu(self, scene_pos):
+        """What right-clicking empty board offers: add a component there, undo, layout."""
+        menu = QMenu(self)
+        add = menu.addMenu("Add component")
+        size = self.fontMetrics().height()
+        for kind, block_kind, title, purpose in sm.PALETTE:
+            add.addAction(kind_icon(block_kind, size), f"{title}\t{purpose}",
+                          lambda k=kind: self._on_drop(k, scene_pos))
+        menu.addSeparator()
+        for text, slot in (("Undo", self.undo), ("Redo", self.redo)):
+            label = (self.model.undo_label if text == "Undo" else self.model.redo_label)
+            act = menu.addAction(f"{text}: {label}" if label else text, slot)
+            act.setEnabled(bool(label))
+        menu.addSeparator()
+        menu.addAction("Fit the board", self.fit_board)
+        menu.addAction("Tidy the layout", self.tidy)
+        return menu
 
     # ------------------------------------------------------------------ selection
     def select(self, item_id):
@@ -1195,6 +1378,9 @@ class ScenarioCanvas(QWidget):
                            lambda: self.set_enabled(bid, not on))
         for w in [w for w in self.model.graph()[1] if not w.side and w.b == bid]:
             menu.addAction(f"Edit what it receives (port {w.port})", lambda wid=w.id: self.select(wid))
+        if self.model.can_duplicate(bid):
+            menu.addAction("Duplicate as a second client", lambda: self.duplicate_block(bid))
+        menu.addSeparator()
         if b.deletable:
             menu.addAction("Remove from scenario...", self.delete_selected)
         else:
@@ -1203,25 +1389,39 @@ class ScenarioCanvas(QWidget):
         menu.exec(screen_pos)
 
     # ------------------------------------------------------------------ edits
-    def edited(self, select=None, rebuild=False):
+    def edited(self, select=None, rebuild=False, label=None):
+        """Redraw after a model edit, recorded as one undo step named `label`."""
+        if self.model is not None:
+            self.model.commit(label)
         self.refresh(select=select)
         if rebuild or select is not None:
             QTimer.singleShot(0, self._build_inspector)
 
     def set_enabled(self, bid, on):
-        if self.model is not None and self.model.set_enabled(bid, on):
-            self.edited(rebuild=True)
+        b = self.model.block(bid) if self.model is not None else None
+        if b is not None and self.model.set_enabled(bid, on):
+            self.edited(rebuild=True, label=f"switch {b.title} {'on' if on else 'off'}")
+
+    def duplicate_block(self, bid):
+        b = self.model.block(bid)
+        new = self.model.duplicate(bid)
+        if new:
+            self.positions.setdefault(new, self._free_spot())
+            self.edited(select=new, label=f"duplicate {b.title}")
 
     def _on_drop(self, kind, pos):
         if self.model is None:
             return
+        title = next(t[2] for t in sm.PALETTE if t[0] == kind)
+        label = (f"switch the traffic simulator to {title}" if kind in ("sumo", "vissim")
+                 else f"add {title}")
         target = self.model.add_block(kind)
         blocks = {b.id for b in self.model.graph()[0]}
         new = target if target in blocks else next(
             (w.b for w in self.model.graph()[1] if w.id == target), None)
         if new and new not in self.positions and pos is not None:
             self.positions[new] = (pos.x() - self.m.bw / 2, pos.y() - self.m.bh / 2)
-        self.edited(select=new if new in blocks else target)
+        self.edited(select=new if new in blocks else target, label=label)
 
     def _name(self, item_id):
         blocks, wires = self.model.graph()
@@ -1259,9 +1459,10 @@ class ScenarioCanvas(QWidget):
                              f"<p>This takes out of the yaml:</p><ul>{items}</ul>{tail}"):
             return
         if self.model.delete(sel):
-            self.edited(rebuild=True)
+            self.edited(rebuild=True, label=f"remove {name}")
 
     def save(self):
+        self._flush_edits()
         if self.model is None or not self.model.path:
             return self.save_as()
         if not self.dirty:
@@ -1279,7 +1480,8 @@ class ScenarioCanvas(QWidget):
     def save_as(self):
         if self.model is None:
             return None
-        start = self.model.path or ""
+        self._flush_edits()
+        start = self.model.path or os.path.join(self._last_dir, self._suggest or "scenario.yaml")
         path, _ = QFileDialog.getSaveFileName(self, "Save scenario as", start,
                                               "Scenario yaml (*.yaml *.yml)")
         if not path:
@@ -1289,6 +1491,7 @@ class ScenarioCanvas(QWidget):
         except (OSError, sm.ModelError) as exc:
             QMessageBox.critical(self, "FIXS", f"Could not save:\n{exc}")
             return None
+        self._last_dir, self._suggest = os.path.dirname(path), ""
         self.save_layout()
         self.refresh()
         self.saved.emit(path)
@@ -1297,7 +1500,8 @@ class ScenarioCanvas(QWidget):
     def revert(self):
         if self.model is not None:
             self.model.revert()
-            self.edited(rebuild=True)
+            self.edited(rebuild=True, label="revert to the template" if not self.model.path
+                        else "revert to the file")
 
     def use_in_run(self):
         if self.model is None:
@@ -1320,7 +1524,7 @@ class ScenarioCanvas(QWidget):
         scroll = self.inspector.verticalScrollBar().value() if keep else 0
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(10, 4, 10, 10)
+        lay.setContentsMargins(12, 2, 12, 12)
         lay.setSpacing(10)
         m = self.model
         if m is not None:
@@ -1343,7 +1547,7 @@ class ScenarioCanvas(QWidget):
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(Chip(KIND_COLOR.get(kind, "#64748B")), 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addWidget(style.heading(html.escape(title), 3), 1)
+        row.addWidget(style.heading(html.escape(title), 2), 1)
         if block is not None and block.toggle:
             sec, key, _d = block.toggle
             sw = Switch(block.enabled, f"Switch {title} on or off ({sec}.{key})")
@@ -1377,11 +1581,10 @@ class ScenarioCanvas(QWidget):
         return lab
 
     def _group(self, lay, title, fields=(), folded=False):
-        """A titled box; `folded` groups open on a click and stay open across rebuilds."""
-        box = QFrame()
-        box.setFrameShape(QFrame.Shape.StyledPanel)
+        """A titled group; `folded` groups open on a click and stay open across rebuilds."""
+        box = QWidget()
         v = QVBoxLayout(box)
-        v.setContentsMargins(10, 8, 10, 10)
+        v.setContentsMargins(0, 8, 0, 0)
         v.setSpacing(4)
         body = QWidget()
         bl = QVBoxLayout(body)
@@ -1391,6 +1594,7 @@ class ScenarioCanvas(QWidget):
             btn = QToolButton()
             btn.setText(title)
             btn.setAutoRaise(True)
+            btn.setStyleSheet("QToolButton { padding-left: 0; }")
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             f = btn.font()
             f.setWeight(QFont.Weight.DemiBold)
@@ -1466,6 +1670,7 @@ class ScenarioCanvas(QWidget):
             edit.setText("" if not present else str(val))
             edit.setPlaceholderText(f"default {f.default}" if f.default not in ("", None) else "not set")
         edit.setToolTip(tip)
+        edit.setCursorPosition(0)
         bad = style.bad_color(self).name()
 
         def commit(e=edit, typ=f.typ, s=f.sec, k=f.key, was=val if present else None):
@@ -1495,16 +1700,26 @@ class ScenarioCanvas(QWidget):
 
     def _set(self, sec, key, value):
         self.model.set(sec, key, value)
-        self.edited()
+        f = sm.FIELD_INDEX.get((sec, key))
+        name = f.label if f else key
+        if isinstance(value, bool):
+            label = f"turn {'on' if value else 'off'} {name}"
+        elif value is None:
+            label = f"clear {name}"
+        else:
+            shown = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+            label = f"set {name} to {shown if len(shown) <= 24 else shown[:23] + '…'}"
+        self.edited(label=label)
 
     def _scenario_inspector(self, lay):
         m = self.model
         blocks, wires = m.graph()
         self._header(lay, "Scenario", "hub", "", "")
         lay.addWidget(style.help_label(
-            "Click a block or a wire on the board to edit it, or click empty board to come "
-            "back here. Drag a component from the left to add it. Select a block and press "
-            "Delete to remove it. Drag empty board to pan; Ctrl+wheel zooms."))
+            "Click a block or a wire to edit it; click empty board or press Esc to come back "
+            "here. Add components from the list on the left (drag or double-click) or by "
+            "right-clicking the board. Delete removes the selected block; Ctrl+Z undoes any "
+            "edit. Drag empty board to pan; Ctrl+wheel zooms."))
         counts = {}
         for level, _msg, _t in getattr(self, "checks", []):
             counts[level] = counts.get(level, 0) + 1
@@ -1548,6 +1763,17 @@ class ScenarioCanvas(QWidget):
         if b.kind == "carla":
             lay.addWidget(style.help_label("Views and the data log are blocks of their own; "
                                            "they attach to CARLA on the board."))
+        if b.kind == "datalog":
+            lay.addWidget(style.help_label(
+                "Written by the CARLA bridge (mainVirCarla.py, or the C++ VirCarlaEnv) from the "
+                "vehicle records it reports. TrafficLayer does not write a log."))
+            if b.warn:
+                lay.addWidget(self._banner(
+                    "Nothing writes this log: the scenario has no CARLA, and only the CARLA "
+                    "bridge writes it. Add CARLA, or remove the data log."
+                    if "CarlaSetup" not in m.doc else
+                    "Nothing writes this log while CARLA is switched off: only the CARLA "
+                    "bridge writes it."))
         clients = [w for w in m.graph()[1] if not w.side and w.b == b.id]
         if b.kind in ("app", "xil", "carla", "carmaker"):
             lay.addWidget(style.help_label(
@@ -1558,11 +1784,18 @@ class ScenarioCanvas(QWidget):
                                        lambda wid=w.id: self.select(wid), ""))
         if b.deletable:
             lay.addSpacing(6)
+            row = QHBoxLayout()
+            if m.can_duplicate(b.id):
+                row.addWidget(self._button("Duplicate", lambda: self.duplicate_block(b.id),
+                                           "A second client like this one, on the next free "
+                                           "port, with the same subscriptions"))
             dl = self._button("Remove from scenario...", self.delete_selected,
                               "Takes its section out of the yaml; asks first. Delete key on "
                               "the board does the same.")
             dl.setStyleSheet(f"color:{style.bad_color(self).name()};")
-            lay.addWidget(dl, 0, Qt.AlignmentFlag.AlignLeft)
+            row.addWidget(dl)
+            row.addStretch(1)
+            lay.addLayout(row)
 
     def _fields_box(self, lay):
         have = set(self.model.fields())
@@ -1586,7 +1819,7 @@ class ScenarioCanvas(QWidget):
         f = self.model.fields()
         f = f + [name] if on and name not in f else [x for x in f if x != name or on]
         self.model.set_fields(f)
-        self.edited()
+        self.edited(label=f"{'add' if on else 'drop'} message field {name}")
 
     def _views_box(self, lay):
         views = self.model.get("ViewSetup", "Views")
@@ -1594,10 +1827,9 @@ class ScenarioCanvas(QWidget):
         for i, v in enumerate(views):
             if not isinstance(v, dict):
                 continue
-            box = QFrame()
-            box.setFrameShape(QFrame.Shape.StyledPanel)
+            box = QWidget()
             vl = QVBoxLayout(box)
-            vl.setContentsMargins(10, 8, 10, 10)
+            vl.setContentsMargins(0, 8, 0, 0)
             head = QHBoxLayout()
             head.addWidget(style.caption(html.escape(f"View {i + 1}: {v.get('Name') or v.get('Type') or ''}")), 1)
             sw = Switch(sm._flag(v.get("Enable"), True), "Show this view in a run (Enable)")
@@ -1627,7 +1859,8 @@ class ScenarioCanvas(QWidget):
             vl.addWidget(rm, 0, Qt.AlignmentFlag.AlignLeft)
             lay.addWidget(box)
         lay.addWidget(self._button("+ Add a view", lambda: (self.model.add_block("view"),
-                                                            self.edited(rebuild=True)), ""),
+                                                            self.edited(rebuild=True,
+                                                                        label="add a view")), ""),
                       0, Qt.AlignmentFlag.AlignLeft)
 
     def _set_view(self, n, key, value, rebuild=False):
@@ -1636,7 +1869,9 @@ class ScenarioCanvas(QWidget):
             return
         views[n][key] = value
         self.model.set("ViewSetup", "Views", views)
-        self.edited(rebuild=rebuild)
+        what = f"turn {'on' if value else 'off'} view {n + 1}" if key == "Enable" else \
+            f"set view {n + 1} {key} to {value}"
+        self.edited(rebuild=rebuild, label=what)
 
     def _remove_view(self, n):
         views = self.model.get("ViewSetup", "Views")
@@ -1645,7 +1880,7 @@ class ScenarioCanvas(QWidget):
             self.model.set("ViewSetup", "Views", views)
         else:
             self.model.doc.pop("ViewSetup", None)
-        self.edited(rebuild=True)
+        self.edited(rebuild=True, label=f"remove view {n + 1}")
 
     def _wire_inspector(self, lay, w):
         m = self.model
@@ -1661,6 +1896,9 @@ class ScenarioCanvas(QWidget):
                 b = blocks.get(w.b)
                 src = blocks.get(w.a)
                 self._header(lay, f"{b.title} link", b.kind, "",
+                             "The CARLA bridge writes this log from the records it reports; "
+                             "TrafficLayer does not log. Nothing to set on the link itself."
+                             if b.kind == "datalog" else
                              f"Shows that {src.title} is the component that runs the "
                              f"{b.title.lower()}. Nothing to set on the link itself.")
                 lay.addWidget(self._button(f"Edit {b.title}  ›", lambda: self.select(w.b), ""),
@@ -1694,7 +1932,7 @@ class ScenarioCanvas(QWidget):
                 return
             if (ip.text().strip(), p) != (w.ip, w.port):
                 new = m.set_endpoint(w.id, ip.text().strip(), p)
-                self.edited(select=new)
+                self.edited(select=new, label=f"move the link to {name} to {ip.text().strip()}:{p}")
         ip.editingFinished.connect(commit)
         port.editingFinished.connect(commit)
         row.addWidget(ip, 1)
@@ -1723,15 +1961,18 @@ class ScenarioCanvas(QWidget):
                                 + ", ".join(sm.SUB_TYPES[sk].get(str(sub.get('type')), ())))
                 attr.setCursorPosition(0)
                 typ.activated.connect(lambda _i, t=typ, s=sec, k=sk, n=i: (
-                    m.update_sub(s, k, n, sub_type=t.currentText()), self.edited()))
+                    m.update_sub(s, k, n, sub_type=t.currentText()),
+                    self.edited(label=f"set a {noun[2:]} type to {t.currentText()}")))
                 attr.editingFinished.connect(lambda a=attr, s=sec, k=sk, n=i, old=sub.get("attribute"): (
                     m.update_sub(s, k, n, attribute=text_to_attr(a.text(), old))
-                    if text_to_attr(a.text(), old) != old else None, self.edited()))
+                    if text_to_attr(a.text(), old) != old else None,
+                    self.edited(label=f"edit a {noun[2:]} of {name}")))
                 rm = QToolButton()
                 rm.setText("✕")
                 rm.setAutoRaise(True)
                 rm.setToolTip("Remove this subscription from this link")
-                rm.clicked.connect(lambda _c=False, rf=ref: (m.remove_ref(rf), self.edited(rebuild=True)))
+                rm.clicked.connect(lambda _c=False, rf=ref, nn=noun: (
+                    m.remove_ref(rf), self.edited(rebuild=True, label=f"remove {nn} from {name}")))
                 r.addWidget(typ)
                 r.addWidget(attr, 1)
                 r.addWidget(rm)
@@ -1745,9 +1986,9 @@ class ScenarioCanvas(QWidget):
                     gl.addWidget(warn)
             if not refs:
                 gl.addWidget(QLabel(style.note("None.", self)))
-            gl.addWidget(self._button(f"+ Add {noun}", lambda k=sk: (m.add_sub(w.id, k),
-                                                                      self.edited(rebuild=True)),
-                                      "", flat=True), 0, Qt.AlignmentFlag.AlignLeft)
+            gl.addWidget(self._button(f"+ Add {noun}", lambda k=sk, nn=noun: (
+                m.add_sub(w.id, k), self.edited(rebuild=True, label=f"add {nn} to {name}")),
+                "", flat=True), 0, Qt.AlignmentFlag.AlignLeft)
         lay.addWidget(style.help_label("The vehicle message fields are one list for every "
                                        "client: set them on the TrafficLayer block."))
         dl = self._button("Remove this link...", self.delete_selected,

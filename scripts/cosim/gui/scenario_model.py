@@ -191,7 +191,8 @@ GROUPS = {
     "datalog": [
         ("Log", False, [
             F(LOG, "DataLogPath", "CSV file", "str", "",
-              help="Where the log is written, relative to the run."),
+              help="Where the CARLA bridge writes the log, relative to the run. Empty or auto: "
+                   "_datalog/vircarla.csv."),
             F(LOG, "DataLogWho", "Vehicles", "list", [],
               help="Comma-separated vehicle ids to log."),
             F(LOG, "DataLogFields", "Fields", "list", [],
@@ -225,7 +226,7 @@ PURPOSE = {
     "carla": "3D world: draws the traffic and can drive the ego with its physics.",
     "carmaker": "IPG CarMaker vehicle dynamics, in the office or on a HIL rig.",
     "xil": "A Simulink or dSPACE rig, or FIXS's simulated dyno, as a client.",
-    "datalog": "Writes chosen vehicles' fields to a CSV during the run.",
+    "datalog": "Chosen vehicles' fields to a CSV, written by the CARLA bridge during the run.",
     "view": "Camera windows: chase, bird's-eye, driver view.",
 }
 
@@ -236,9 +237,130 @@ PALETTE = (  # palette kind, block kind, title, purpose
     ("carla", "carla", "CARLA", "3D world, ego physics"),
     ("carmaker", "carmaker", "CarMaker", "Vehicle dynamics"),
     ("xil", "xil", "XIL", "Simulink / dSPACE rig"),
-    ("datalog", "datalog", "Data log", "Vehicle fields to CSV"),
+    ("datalog", "datalog", "Data log", "CSV, written by CARLA"),
     ("view", "view", "View", "A camera window"),
 )
+
+
+FIELD_INDEX = {(f.sec, f.key): f for f in TRAFFIC_LINK + EGO_FIELDS + RUN_FIELDS
+               + [f for groups in GROUPS.values() for _t, _f, fs in groups for f in fs]}
+
+# --------------------------------------------------------------------------- #
+# Templates for a new scenario
+# --------------------------------------------------------------------------- #
+_SIM = """\
+SimulationSetup:
+  EnableRealSim: true
+  EnableVerboseLog: false
+  SimulationEndTime: 3600   # when the run stops, in simulation seconds
+  SelectedTrafficSimulator: "{sim}"
+  TrafficSimulatorIP: "127.0.0.1"
+  TrafficSimulatorPort: 1337
+  # Every client decodes with this list; a field not listed never arrives.
+  VehicleMessageField: [{fields}]
+  EnableExternalDynamics: false
+"""
+_FIELDS = "id, type, vehicleClass, speed, acceleration, positionX, positionY, heading, speedDesired"
+_CARLA_FIELDS = ("id, type, vehicleClass, speed, acceleration, positionX, positionY, positionZ,\n"
+                 "     heading, grade, length, width, height, color, linkId, laneId, speedDesired")
+_SUMO = """
+SumoSetup:
+  SpeedMode: 31   # 31: SUMO's default checks. 32: all checks off
+"""
+_APP = """
+ApplicationSetup:
+  EnableApplicationLayer: {on}
+{subs}
+XilSetup:
+  EnableXil: false
+"""
+_APP_SUB = """  VehicleSubscription:
+{veh}
+  SignalSubscription:
+{sig}"""
+_SUB = """  - type: "{type}"
+    attribute: {attr}
+    ip: ["127.0.0.1"]
+    port: [{port}]
+"""
+_CONTROLLER = (_SUB.format(type="ego", attr='{all: ["true"], radius: [0]}', port=4430),
+               _SUB.format(type="intersection", attr='{all: ["true"]}', port=4430))
+_BRIDGE = (_SUB.format(type="ego", attr='{all: ["true"]}', port=4440),
+           _SUB.format(type="intersection", attr='{all: ["true"]}', port=4440))
+_CARLA = """
+EgoSetup:
+  Id: ego
+  Dynamics: traffic   # traffic: SUMO moves the ego. virenv: CARLA's physics do.
+
+CarlaSetup:
+  EnableCosimulation: true
+  EnablePythonBackend: true
+  CarlaServerIP: 127.0.0.1   # this machine: FIXS launches CARLA
+  CarlaServerPort: 2000
+  CarlaClientIP: 127.0.0.1   # where the bridge reaches TrafficLayer
+  CarlaClientPort: 4440
+  CarlaTimeStep: 0.05
+  InterestedIds: ["ego"]
+  CenteredViewId: "ego"
+"""
+
+
+def _template(head, sim="SUMO", controller=False, carla=False):
+    subs = [s for s, on in ((_CONTROLLER, controller), (_BRIDGE, carla)) if on]
+    body = _APP_SUB.format(veh="".join(s[0] for s in subs), sig="".join(s[1] for s in subs)) \
+        if subs else ""
+    return ("".join(f"# {ln}\n" for ln in head) + "\n"
+            + _SIM.format(sim=sim, fields=_CARLA_FIELDS if carla else _FIELDS)
+            + (_SUMO if sim == "SUMO" else "")
+            + _APP.format(on="true" if subs else "false", subs=body)
+            + (_CARLA if carla else ""))
+
+
+TEMPLATES = (  # key, menu title, one line on what it runs, suggested file name, text
+    ("sumo", "SUMO only", "Traffic in SUMO, no clients", "scenario_sumo.yaml",
+     _template(["New scenario: SUMO only. SUMO moves every vehicle; no client connects."])),
+    ("sumo_app", "SUMO + application", "Your controller on port 4430", "scenario_sumo_app.yaml",
+     _template(["New scenario: SUMO and your controller.",
+                "The controller connects on port 4430 and is served every vehicle and signal."],
+               controller=True)),
+    ("sumo_carla", "SUMO + CARLA", "CARLA draws SUMO's traffic", "scenario_sumo_carla.yaml",
+     _template(["New scenario: SUMO and CARLA. CARLA draws the traffic SUMO moves.",
+                "The CARLA bridge connects on port 4440 (CarlaSetup.CarlaClientPort)."],
+               carla=True)),
+    ("sumo_carla_app", "SUMO + CARLA + application", "Controller on 4430, CARLA on 4440",
+     "scenario_sumo_carla_app.yaml",
+     _template(["New scenario: SUMO, CARLA and your controller.",
+                "The controller is served on port 4430, the CARLA bridge on 4440."],
+               controller=True, carla=True)),
+    ("vissim_app", "VISSIM + application", "VISSIM traffic, controller on 4430",
+     "scenario_vissim_app.yaml",
+     _template(["New scenario: VISSIM and your controller.",
+                "VISSIM loads the FIXS driver-model DLL; the controller connects on port 4430."],
+               sim="VISSIM", controller=True)),
+)
+
+
+def describe_change(old, new):
+    """A few words for what turned `old` into `new`, for an undo step without a label."""
+    changed = []
+    for sec in list(old) + [s for s in new if s not in old]:
+        o, n = old.get(sec), new.get(sec)
+        if o == n:
+            continue
+        if sec not in new:
+            return f"remove {sec}"
+        if sec not in old:
+            return f"add {sec}"
+        if isinstance(o, dict) and isinstance(n, dict):
+            changed += [(sec, k) for k in list(o) + [k for k in n if k not in o]
+                        if (k in o) != (k in n) or o.get(k) != n.get(k)]
+        else:
+            changed.append((sec, None))
+    if len(changed) == 1:
+        sec, key = changed[0]
+        f = FIELD_INDEX.get((sec, key))
+        return f"change {f.label if f else key or sec}"
+    return f"edit {len(changed)} settings"
 
 
 class ModelError(RuntimeError):
@@ -640,6 +762,7 @@ class Block:
         self.subtitle, self.enabled, self.deletable = subtitle, enabled, deletable
         self.toggle = TOGGLES.get(kind)
         self.fixed = FIXED.get(kind, "")
+        self.warn = ""                    # a short problem shown on the block itself
 
     def __repr__(self):
         return f"Block({self.id})"
@@ -759,12 +882,16 @@ def graph(doc):
                           enabled=on))
     if "DataLogSetup" in doc:
         dl = _sec(doc, "DataLogSetup")
-        blocks.append(Block("datalog", "datalog", "Data log",
-                            str(dl.get("DataLogPath") or "no file"),
-                            enabled=_flag(dl.get("EnableDataLog"))))
-        wires.append(Wire("w:datalog", "carla" if "CarlaSetup" in doc else "hub", "datalog",
-                          side=True, enabled=_flag(dl.get("EnableDataLog")) and (
-                              carla_on(doc) or "CarlaSetup" not in doc)))
+        on = _flag(dl.get("EnableDataLog"))
+        log = Block("datalog", "datalog", "Data log",
+                    str(dl.get("DataLogPath") or "default file"), enabled=on)
+        if on and not carla_on(doc):
+            log.warn = "not written: no CARLA" if "CarlaSetup" not in doc else "not written: CARLA off"
+        blocks.append(log)
+        # Only the CARLA bridge writes it, so without CARLA it has no wire at all.
+        if "CarlaSetup" in doc:
+            wires.append(Wire("w:datalog", "carla", "datalog", side=True,
+                              enabled=on and carla_on(doc)))
     views = _sec(doc, "ViewSetup").get("Views")
     if isinstance(views, list):
         vs = [v for v in views if isinstance(v, dict)]
@@ -862,6 +989,11 @@ def checks(doc):
             out.append(("info", "XIL is switched off; its subscriptions are kept but unused", xil))
     if "CarlaSetup" in doc and not carla_on(doc):
         out.append(("info", "CARLA is switched off (EnableCosimulation: false)", "carla"))
+    if _flag(_sec(doc, "DataLogSetup").get("EnableDataLog")) and not carla_on(doc):
+        out.append(("warning", "Data log has no effect without CARLA: only the CARLA bridge "
+                               "writes it" if "CarlaSetup" not in doc else
+                    "Data log has no effect while CARLA is switched off: only the CARLA "
+                    "bridge writes it", "datalog"))
     if "CarMakerSetup" in doc and not carmaker_on(doc):
         out.append(("info", "CarMaker is switched off (EnableCosimulation: false)", "carmaker"))
     order = {"error": 0, "warning": 1, "info": 2, "ok": 3}
@@ -893,11 +1025,58 @@ class ScenarioModel:
         if not isinstance(self.orig, dict):
             raise ModelError("a scenario yaml is a mapping of sections")
         self.doc = copy.deepcopy(self.orig)
+        self.name = ""                    # what to call it while it has no file
+        self._undo, self._redo = [], []   # [(doc before the step, label)]
+        self._base = copy.deepcopy(self.doc)
 
     @classmethod
     def load(cls, path):
         with open(path, encoding="utf-8", newline="") as f:
             return cls(f.read(), path)
+
+    @classmethod
+    def new(cls, key):
+        """A model from TEMPLATES, with no file yet."""
+        t = next((t for t in TEMPLATES if t[0] == key), None)
+        if t is None:
+            raise ModelError(f"unknown template {key!r}")
+        m = cls(t[4])
+        m.name = t[1]
+        return m
+
+    # ------------------------------------------------------------------ history
+    def commit(self, label=None):
+        """Record the edits since the last commit as one undo step; False if none."""
+        if self.doc == self._base:
+            return False
+        self._undo.append((self._base, label or describe_change(self._base, self.doc)))
+        self._redo.clear()
+        self._base = copy.deepcopy(self.doc)
+        return True
+
+    def _step(self, src, dst):
+        self.commit()
+        if not src:
+            return None
+        doc, label = src.pop()
+        dst.append((copy.deepcopy(self.doc), label))
+        self.doc, self._base = copy.deepcopy(doc), copy.deepcopy(doc)
+        return label
+
+    def undo(self):
+        """Go back one step; returns its label, None when there is nothing to undo."""
+        return self._step(self._undo, self._redo)
+
+    def redo(self):
+        return self._step(self._redo, self._undo)
+
+    @property
+    def undo_label(self):
+        return self._undo[-1][1] if self._undo else None
+
+    @property
+    def redo_label(self):
+        return self._redo[-1][1] if self._redo else None
 
     # ------------------------------------------------------------------ state
     @property
@@ -1130,6 +1309,26 @@ class ScenarioModel:
             self.set("ViewSetup", "Views", views)
             return "views"
         raise ModelError(f"unknown component {kind!r}")
+
+    def can_duplicate(self, block_id):
+        b = self.block(block_id)
+        return bool(b and b.kind in ("app", "xil"))
+
+    def duplicate(self, block_id):
+        """A second client like `block_id` on the next free port, with a copy of every
+        subscription on its link. Returns the new block's id, None if it has no copy."""
+        if not self.can_duplicate(block_id):
+            return None
+        w = next(x for x in self.graph()[1] if not x.side and x.b == block_id)
+        port = self.next_port()
+        for sec, sk, i, _j in w.refs:
+            sub = copy.deepcopy(self.subs(sec, sk)[i])
+            sub["ip"], sub["port"] = [w.ip], [port]
+            self.subs(sec, sk).append(sub)
+        if not w.refs:
+            self._subscribe(w.section, {"type": "ego", "attribute": {"all": ["true"]},
+                                        "ip": [w.ip], "port": [port]})
+        return f"{'app' if w.section == 'ApplicationSetup' else 'xil'}:{port}"
 
     def block(self, block_id):
         return next((b for b in self.graph()[0] if b.id == block_id), None)

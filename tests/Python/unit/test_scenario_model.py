@@ -410,3 +410,68 @@ def test_layout_lives_outside_the_repo(tmp_path, monkeypatch):
     with open(sm.layout_path(r"C:\x\config.yaml"), "w", encoding="utf-8") as f:
         f.write('{"hub": [1, 2], "carla_server": [3, 4]}')     # an older layout: ignored
     assert sm.load_layout(r"C:\x\config.yaml") == {}
+
+
+@pytest.mark.parametrize("key", [t[0] for t in sm.TEMPLATES])
+def test_every_template_is_a_clean_scenario(key):
+    m = sm.ScenarioModel.new(key)
+    assert m.path is None and m.name and not m.dirty
+    assert not [c for c in m.checks() if c[0] in ("error", "warning")]
+    ids = {b.id for b in m.graph()[0]}
+    assert {"traffic", "hub"} <= ids
+    assert ("carla" in ids) == ("carla" in key)
+    assert any(b.startswith("app:") for b in ids) == key.endswith("app")
+    assert m.rendered().startswith("# New scenario")
+
+
+def test_undo_redo_steps_and_back_to_the_same_bytes():
+    m = sm.ScenarioModel(L2)
+    assert m.undo() is None and not m.commit()
+    m.set_enabled("carla", False)
+    m.commit("switch CARLA off")
+    m.set("SimulationSetup", "SimulationEndTime", 3600)
+    m.commit()
+    assert m.undo_label == "change End time (s)"
+    assert m.undo() == "change End time (s)" and m.redo_label == "change End time (s)"
+    assert m.undo() == "switch CARLA off"
+    assert not m.dirty and m.rendered() == L2 and m.undo_label is None
+    assert m.redo() == "switch CARLA off" and m.get("CarlaSetup", "EnableCosimulation") is False
+    m.add_block("app")
+    m.commit("add Application")
+    assert m.redo_label is None            # a new edit drops what could be redone
+    m.undo()
+    m.undo()
+    assert m.rendered() == L2
+
+
+def test_duplicate_makes_a_second_client_with_the_same_subscriptions():
+    m = sm.ScenarioModel(L2)
+    new = m.duplicate("app:4430")
+    assert new == "app:4450" and m.block(new) is not None
+    w = m.wire("w:ApplicationSetup:127.0.0.1:4450")
+    assert sorted(r[1] for r in w.refs) == ["SignalSubscription", "VehicleSubscription"]
+    assert m.subs("ApplicationSetup", "VehicleSubscription")[-1]["attribute"] == \
+        {"all": ["true"], "radius": [0]}
+    assert m.duplicate("xil:4420") == "xil:4460"
+    assert m.duplicate("carla") is None and not m.can_duplicate("hub")
+    assert yaml.safe_load(m.rendered()) == m.doc
+
+
+def test_the_data_log_hangs_off_carla_only():
+    log = "DataLogSetup:\n  EnableDataLog: true\n"
+    on = sm.ScenarioModel(L2 + log)
+    assert {w.id: w for w in on.graph()[1]}["w:datalog"].a == "carla"
+    assert not on.block("datalog").warn
+    assert not [c for c in on.checks() if "Data log" in c[1]]
+    off = sm.ScenarioModel(L2 + log)
+    off.set_enabled("carla", False)
+    assert off.block("datalog").warn
+    assert any(c[0] == "warning" and c[2] == "datalog" and "only the CARLA bridge" in c[1]
+               for c in off.checks())
+    none = sm.ScenarioModel(L2 + log)
+    none.delete("carla")
+    assert "w:datalog" not in {w.id for w in none.graph()[1]}
+    assert any(c == ("warning", "Data log has no effect without CARLA: only the CARLA bridge "
+                                "writes it", "datalog") for c in none.checks())
+    none.set_enabled("datalog", False)
+    assert not none.block("datalog").warn and not [c for c in none.checks() if "Data log" in c[1]]
