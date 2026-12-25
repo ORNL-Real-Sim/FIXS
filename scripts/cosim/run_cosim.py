@@ -2574,9 +2574,10 @@ def _ensure_ego_vehicle(args, cfg, config_yaml):
         return
     if not config_yaml or not os.path.isfile(config_yaml) or not scenario_has_carla(config_yaml):
         return
-    bp_id = (get_yaml_scalar(config_yaml, "CarlaSetup", "EgoBlueprint") or "").strip("'\"")
-    if not bp_id:
+    own = yaml_ego_blueprint(config_yaml)
+    if not own:
         return
+    bp_id = getattr(args, "ego", None) or own
     if CARLA_DIR not in sys.path:
         sys.path.insert(0, CARLA_DIR)        # import_vehicle and vehicles/ live in Carla/
     import import_vehicle
@@ -3136,7 +3137,8 @@ def derived_from_yaml(config_yaml, staged, args=None):
                 # describing them have nothing to describe.
                 "sumo_only": bool(getattr(args, "sumo_only", False)),
                 "carla_tick": getattr(args, "carla_tick", None),
-                "realtime": None}
+                "realtime": None,
+                "ego_yaml": None}
     host, port = read_carla_endpoint(config_yaml)
     # An EXPLICIT EnablePythonBackend wins over the app's declaration: the
     # declaration exists because a hand-written yaml usually omits the key and
@@ -3157,7 +3159,88 @@ def derived_from_yaml(config_yaml, staged, args=None):
             # will actually run instead of a number the setup remembered.
             "carla_tick": _yaml_float(config_yaml, "CarlaSetup", "CarlaTimeStep", 0.0)
                           or FIXS_FEED_S,
-            "realtime": read_realtime_pacing(config_yaml)}
+            "realtime": read_realtime_pacing(config_yaml),
+            "ego_yaml": yaml_ego_blueprint(config_yaml)}
+
+
+def yaml_ego_blueprint(config_yaml):
+    """The scenario's CarlaSetup.EgoBlueprint, or None if it has no CARLA or no ego."""
+    if not config_yaml or not os.path.isfile(config_yaml) or not scenario_has_carla(config_yaml):
+        return None
+    return (get_yaml_scalar(config_yaml, "CarlaSetup", "EgoBlueprint") or "").strip("'\"") or None
+
+
+def _vehicles_module():
+    if CARLA_DIR not in sys.path:
+        sys.path.insert(0, CARLA_DIR)        # vehicles/ and import_vehicle live in Carla/
+    from vehicles import catalog as vcat
+    return vcat
+
+
+def resolve_ego(name):
+    """A full blueprint id for `name`: as given, else the library vehicle whose model it names."""
+    if not name or name.startswith("vehicle."):
+        return name
+    vcat = _vehicles_module()
+    ent = vcat.entry(vcat.fetch_catalog(vcat.resolve_repo())[0], name)
+    return ent["id"] if ent else vcat.resolve_id(name)
+
+
+def parse_ego_color(text):
+    """--ego-color as CARLA's "R,G,B" string; exits on anything else."""
+    parts = [p.strip() for p in str(text).replace(" ", ",").split(",") if p.strip()]
+    if len(parts) != 3 or not all(p.isdigit() and int(p) <= 255 for p in parts):
+        sys.exit(f"[cosim] --ego-color must be R,G,B with integers 0-255, not {text!r}")
+    return ",".join(str(int(p)) for p in parts)
+
+
+# Stock cars offered in the vehicle menu besides the library's; any other blueprint can be typed.
+STOCK_EGO_PICKS = ("vehicle.tesla.model3", "vehicle.lincoln.mkz_2020", "vehicle.toyota.prius")
+
+
+def edit_ego(current, own, cfg, ask=None):
+    """Pick the ego vehicle: the scenario's own, a library vehicle, a stock car, or a typed id.
+
+    Returns the blueprint to use instead of the scenario's, or None to keep the scenario's."""
+    vcat = _vehicles_module()
+    import import_vehicle
+    ask = ask or _ask
+    vehicles, where = vcat.fetch_catalog(vcat.resolve_repo())
+    titles = {v["id"]: v["title"] for v in vehicles}
+    root, mode = (cfg or {}).get("carla_root"), (cfg or {}).get("mode")
+
+    def note(bp):
+        if bp in vcat.STOCK_IDS:
+            return "stock CARLA"
+        if root and mode in ("source", "packaged"):
+            if import_vehicle.install_state(bp, root, mode) == "installed":
+                return "installed in this CARLA"
+        return "library; installed on its first run" if bp in titles else "not stock, not in the library"
+
+    options = [own] + [v for v in titles if v != own] + [s for s in STOCK_EGO_PICKS if s != own]
+    now = current or own
+    print("[cosim] Ego vehicle (the car CARLA drives as the ego):")
+    for i, bp in enumerate(options, 1):
+        tag = "  <- current" if bp == now else ""
+        own_tag = ", the scenario's own" if bp == own else ""
+        title = f"  {titles[bp]}" if bp in titles else ""
+        print(f"   {i}) {bp:<28}({note(bp)}{own_tag}){title}{tag}")
+    if where is None:
+        print("[cosim]   (the vehicle library could not be read, so only these are listed)")
+    ans = ask(f"[cosim] Which? [1-{len(options)}, or type a blueprint id; Enter = keep {now}]: ",
+              "").strip()
+    if not ans:
+        pick = now
+    elif ans.isdigit() and 1 <= int(ans) <= len(options):
+        pick = options[int(ans) - 1]
+    else:
+        ent = vcat.entry(vehicles, ans)
+        pick = ent["id"] if ent else ans
+        if pick not in vcat.STOCK_IDS and not ent:
+            print(f"[cosim] note: {pick} is neither stock CARLA nor in the library; "
+                  f"the run stops if this CARLA does not have it.")
+    print(f"[cosim] ego vehicle: {pick}")
+    return None if pick == own else pick
 
 
 def edit_engine(config_yaml, current):
@@ -3296,7 +3379,15 @@ def _apply_cli(rec, args):
     elif args.app is not None:
         rec["app"] = args.app
     if args.map is not None:
+        if args.map != rec.get("map"):
+            rec.pop("ego_route", None)        # a route belongs to the map it was drawn on
         rec["map"], rec["map_origin"], rec["map_local"] = args.map, None, None
+    if getattr(args, "ego_route", None) is not None:
+        route = _ego_route_arg(args.ego_route)
+        if route:
+            rec["ego_route"] = route
+        else:
+            rec.pop("ego_route", None)
     if args.config is not None:
         rec["config"] = args.config
         # Scope is corrected against the app's staged yamls once the app is bound
@@ -3305,6 +3396,10 @@ def _apply_cli(rec, args):
         rec["config_scope"] = "map"
     if args.engine is not None:
         rec["engine"] = args.engine
+    if getattr(args, "ego", None):
+        rec["ego"] = resolve_ego(args.ego)
+    if getattr(args, "ego_color", None):
+        rec["ego_color"] = parse_ego_color(args.ego_color)
     # --sumo-gui / --no-sumo-gui is NOT overlaid: it overrides this run only, and
     # _rec_to_args puts it back on args afterwards. Persisting it here was a real
     # bug rather than a style choice - the one-click launchers passed --sumo-gui on
@@ -3318,6 +3413,107 @@ def _apply_cli(rec, args):
     # the engines read. Parking a copy on the record was worse than useless: the
     # record's copy is stripped before saving and nothing ever read it, while the
     # summary kept deriving line 5 from the yaml, so --carla-host looked ignored.
+
+
+# --------------------------------------------------------------------------- #
+# Custom ego route (--ego-route) and the map view's files (--list maps)
+# --------------------------------------------------------------------------- #
+def _load_ego_route(path):
+    with open(path, encoding="utf-8") as f:
+        route = json.load(f)
+    if not isinstance(route, dict) or not route.get("edges"):
+        raise ValueError("it lists no edges")
+    return route
+
+
+def _ego_route_arg(value):
+    """--ego-route: the route file's absolute path, or None for 'none' / ''."""
+    if not value or value.strip().lower() == "none":
+        return None
+    path = os.path.abspath(value)
+    try:
+        _load_ego_route(path)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"[cosim] --ego-route {value}: not a route file ({exc})")
+    return path
+
+
+def ego_route_for_run(path, app, map_name):
+    """The route this run applies, or None (said why), and COSIM_EGO_ROUTE for the app."""
+    os.environ.pop("COSIM_EGO_ROUTE", None)
+    if not path:
+        return None
+    try:
+        route = _load_ego_route(path)
+    except (OSError, ValueError) as exc:
+        print(f"[cosim] WARNING: custom ego route {path} is unreadable ({exc}); "
+              f"the app drives its own route.")
+        return None
+    if route.get("map") and map_name and route["map"] != map_name:
+        print(f"[cosim] WARNING: the custom ego route was drawn on '{route['map']}', not "
+              f"'{map_name}'; the app drives its own route.")
+        return None
+    if not app or not app.get("custom_route"):
+        print(f"[cosim] WARNING: {'this run has no app' if not app else repr(app['id']) + ' does not declare custom_route'}"
+              f", so nothing can drive the custom ego route; the scenario's own route is used.")
+        return None
+    os.environ["COSIM_EGO_ROUTE"] = path
+    print(f"[cosim] ego route: custom, {len(route['edges'])} edges ({os.path.basename(path)})")
+    return route
+
+
+def ego_route_overlay(route, config_yaml):
+    """The yaml overlay a custom route needs: its points as CarlaSetup.EgoRoutePoints."""
+    if not route or not route.get("points") or not config_yaml or \
+            not os.path.isfile(config_yaml) or not scenario_has_carla(config_yaml):
+        return {}
+    return {"CarlaSetup": {"EgoRoutePoints": route["points"]}}
+
+
+def map_view_files(name, title=None):
+    """What the FIXS window's map view reads for map `name`: the cached bundle's net and
+    xodr, the place named in the library title, and the geo centre from the net."""
+    import glob
+    import re
+    root = os.path.join(os.environ.get("FIXS_MAP_CACHE")
+                        or os.path.join(os.path.dirname(env.CONFIG_PATH), "maps"), name)
+    nets = sorted(glob.glob(os.path.join(root, "sumo", "**", "*.net.xml"), recursive=True))
+    xodrs = sorted(glob.glob(os.path.join(root, "carla", "**", "*.xodr"), recursive=True))
+    place = None
+    m = re.search(r"\(([^)]+)\)", title or "")
+    if m:
+        place = m.group(1)
+    return {"net": nets[0] if nets else None, "xodr": xodrs[0] if xodrs else None,
+            "place": place, "center": _net_center(nets[0]) if nets else None}
+
+
+def _net_center(net_xml):
+    """[lon, lat] of a SUMO net's middle, from its <location>, or None."""
+    import re
+    try:
+        with open(net_xml, encoding="utf-8", errors="replace") as f:
+            head = f.read(20000)
+    except OSError:
+        return None
+    loc = re.search(r"<location\b[^>]*>", head)
+    if not loc:
+        return None
+    attrs = dict(re.findall(r'(\w+)="([^"]*)"', loc.group(0)))
+    try:
+        b = [float(v) for v in attrs.get("origBoundary", "").split(",")]
+        if len(b) == 4 and any(b) and -180 <= b[0] <= 180 and -90 <= b[1] <= 90:
+            return [round((b[0] + b[2]) / 2, 6), round((b[1] + b[3]) / 2, 6)]
+        proj = attrs.get("projParameter", "").strip()
+        c = [float(v) for v in attrs.get("convBoundary", "").split(",")]
+        o = [float(v) for v in attrs.get("netOffset", "0,0").split(",")]
+        if proj and proj != "!" and len(c) == 4:
+            from pyproj import Transformer
+            lon, lat = Transformer.from_crs(proj, "EPSG:4326", always_xy=True).transform(
+                (c[0] + c[2]) / 2 - o[0], (c[1] + c[3]) / 2 - o[1])
+            return [round(lon, 6), round(lat, 6)]
+    except Exception:
+        return None
+    return None
 
 
 def _declare_app(map_name=None):
@@ -3936,7 +4132,8 @@ def _listing(what):
         return {"path": run_profile.profiles_path(), "last": doc.get("last"),
                 "setups": [dict({k: rec.get(k) for k in
                                  ("app", "map", "map_origin", "config", "config_scope",
-                                  "sumo_gui", "engine", "updated", "partial")},
+                                  "sumo_gui", "engine", "ego", "ego_color", "ego_route",
+                                  "updated", "partial")},
                                 name=name, summary=run_profile.summarize(rec))
                            for name in run_profile.order(doc)
                            for rec in [doc["setups"][name]]]}
@@ -3948,6 +4145,7 @@ def _listing(what):
                 "id": app["id"], "title": app["title"], "note": app.get("note"),
                 "path": app.get("path"), "maps": app.get("maps") or [],
                 "launch": app.get("launch"), "defaults": app.get("defaults") or {},
+                "custom_route": bool(app.get("custom_route")),
                 # `staged` is the path --config should name: the machine-local copy
                 # run_cosim stages the repo's yaml to and reads from (app_catalog.
                 # stage_configs). It may not exist yet - the run creates it.
@@ -3980,8 +4178,16 @@ def _listing(what):
                                             "cached": False, "location": None})
             rec.update(library=True, title=ent.get("title"),
                        location=ent.get("location"))
+        for rec in by_name.values():
+            rec.update(map_view_files(rec["name"], rec.get("title")))
         return {"carla_mode": mode,
                 "maps": [by_name[n] for n in sorted(by_name, key=str.lower)]}
+    if what == "vehicles":
+        _vehicles_module()
+        from vehicles import summary as vsum
+        cfg = env.load_config() or {}
+        return vsum.listing(cfg.get("carla_root"), cfg.get("mode"),
+                            stock_picks=STOCK_EGO_PICKS)
     raise ValueError(what)
 
 
@@ -4217,6 +4423,8 @@ def _edit_slots(slots, rec, ctx, cfg, apps, catalog, repo, tag_prefix, args=None
                 # today, so no manifest changes meaning.
                 if app["defaults"].get("engine") is not None:
                     rec["engine"] = app["defaults"]["engine"]
+                rec.pop("ego", None)              # the car picked for the app left behind
+                rec.pop("ego_color", None)
         elif slot == "map":
             app = ctx.get("app")
             if rec.get("app") != was["app"]:
@@ -4278,6 +4486,10 @@ def _edit_slots(slots, rec, ctx, cfg, apps, catalog, repo, tag_prefix, args=None
             now = derived_from_yaml(rec.get("config"), ctx.get("staged"), args)
             rec["sumo_gui"] = edit_sumo(rec.get("config"), rec.get("sumo_gui", True),
                                         now["carla_tick"] or FIXS_FEED_S)
+        elif slot == "ego":
+            own = yaml_ego_blueprint(rec.get("config"))
+            if own:
+                rec["ego"] = edit_ego(rec.get("ego"), own, cfg)
     return cfg
 
 
@@ -4502,11 +4714,14 @@ def _rec_to_args(rec, args):
     args.app = rec.get("app")
     args.map = rec.get("map")
     args.config = rec.get("config")
+    args.ego_route = rec.get("ego_route")
     # The saved choice, unless this run explicitly asked otherwise. Tri-state, so
     # "not passed" (None) is distinguishable from "--no-sumo-gui" (False) - and an
     # explicit flag changes only this run, never the stored setup (see _apply_cli).
     args.sumo_gui = bool(rec.get("sumo_gui", True)) if args.sumo_gui is None \
         else bool(args.sumo_gui)
+    args.ego = rec.get("ego")
+    args.ego_color = rec.get("ego_color")
 
 
 def default_config(staged, map_name, setup_app_id, current=None):
@@ -4827,8 +5042,8 @@ def build_parser():
                          "application -- whoever started it. With --app, that "
                          "app's own process is included; without it, every app's is")
     ap.add_argument("--list", nargs="?", const="runs",
-                    choices=["runs", "apps", "maps", "setups"], default=None,
-                    metavar="runs|apps|maps|setups",
+                    choices=["runs", "apps", "maps", "setups", "vehicles"], default=None,
+                    metavar="runs|apps|maps|setups|vehicles",
                     help="print and exit: the co-sim runs on this machine (the default: "
                          "live and dead, their ports and children, who holds the default "
                          "ports), the declared apps, the maps on this machine, or the "
@@ -5009,9 +5224,22 @@ def build_parser():
     ap.add_argument("--sumo-no-start", action="store_true",
                     help="[cpp] launch sumo-gui but omit --start, so it opens loaded "
                          "and waits for you to press Play (overrides SumoSetup.AutoStart)")
+    ap.add_argument("--ego", default=None, metavar="BLUEPRINT",
+                    help="the ego vehicle CARLA drives, instead of the scenario's "
+                         "CarlaSetup.EgoBlueprint: a stock blueprint or a vehicle-library id "
+                         "(vehicle.toyota.rav4_prime, or just rav4_prime). Saved with the setup, "
+                         "as the other flags are")
+    ap.add_argument("--ego-color", default=None, metavar="R,G,B",
+                    help="the ego's paint, instead of the scenario's CarlaSetup.EgoColor "
+                         "(e.g. 150,20,30). Saved with the setup")
     ap.add_argument("--app-args", default=None, metavar="ARGS",
                     help="the app's own options, as one string (e.g. \"--egoDepart 29400\"); "
                          "handed to its launch command as COSIM_APP_ARGS")
+    ap.add_argument("--ego-route", default=None, metavar="FILE",
+                    help="a custom ego route, as the FIXS window's route editor saves it: an app "
+                         "that declares custom_route drives it instead of its preset, and the run's "
+                         "yaml gets it as CarlaSetup.EgoRoutePoints. Saved with the setup; "
+                         "'none' goes back to the app's own route")
     ap.add_argument("--run-info", default=None, metavar="FILE",
                     help="also write this run's record (run id, port slot, ports, yaml) to "
                          "FILE; the run dir holding fixs_run.json is removed when the run ends")
@@ -5571,6 +5799,7 @@ def main():
     _begin_run(app, args.config or setup.get("config"),
                None if (args.no_launch or args.sumo_only) else args.carla_port)
     _claim_slot(args, args.config or setup.get("config"))
+    ego_route = ego_route_for_run(getattr(args, "ego_route", None), app, args.map)
     if app and app.get("launch"):
         # The yaml this run will hand TrafficLayer. Known already for a config that
         # was chosen (--config, or the one the profile remembers); a first run that
@@ -5994,8 +6223,20 @@ def main():
         run_profile.save(setup_name, setup)
     args.map = target_map
     # After the write-throughs and the profile save, so both keep the chosen yaml.
-    if app_overlay and os.path.isfile(config_yaml):
-        config_yaml = write_run_config(config_yaml, app_overlay, app["id"])
+    # The app's overlay wins: an app that takes the route re-lays its points on its own lane.
+    run_overlay = _merged(ego_route_overlay(ego_route, config_yaml), app_overlay or {})
+    own_ego = yaml_ego_blueprint(config_yaml) if os.path.isfile(config_yaml) else None
+    if own_ego:
+        ego = {}
+        if getattr(args, "ego", None) and args.ego != own_ego:
+            ego["EgoBlueprint"] = args.ego
+        if getattr(args, "ego_color", None):
+            ego["EgoColor"] = args.ego_color
+        if ego:
+            run_overlay = _merged(run_overlay, {"CarlaSetup": ego})
+    if run_overlay and os.path.isfile(config_yaml):
+        config_yaml = write_run_config(config_yaml, run_overlay,
+                                       app["id"] if app_overlay else "ego car / route")
         _record_run(user_config_yaml, config_yaml)
 
     # TL + sign placement (source build only; idempotent via markers). Runs after

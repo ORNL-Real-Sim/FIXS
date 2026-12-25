@@ -14,6 +14,36 @@ Double-clicking `FIXS.bat` (or running `./FIXS.sh` with no arguments from a
 terminal) prints the common options and asks for them once. Type `gui` there to
 open the window.
 
+## The Run tab
+
+The Run tab lists what a run is made of, one row each: setup, application, scenario,
+**car**, **track**, driver and simulators. The rows read the scenario yaml, so they
+show what the run will actually do. Engine, app arguments and options sit under
+**Advanced**.
+
+**Car.** The row shows the ego car the scenario drives, with a picture and its
+paint. **Change car…** opens the car picker:
+
+- A list of the vehicle library's cars and a few stock CARLA cars.
+- A header with a 3/4 picture, the headline numbers and the paint swatches (the
+  car's factory colours, the scenario's own, or a custom colour).
+- A **data set** selector and one page per subsystem (Powertrain, Battery & energy,
+  Brakes & regen, Tires, Aero & road load, Body), laid out like CarMaker's vehicle
+  data set. Each backend keeps its own model of a car: the CARLA data set comes from
+  the bundle's `vehicle.yaml`, and others (a CarMaker vehicle, a Simulink
+  calibration) from `datasets.yaml` beside it in the library. Values the library
+  marks as placeholders are tagged *estimate*.
+
+The pick is remembered per scenario (`~/.fixs/gui_state.json`) and reaches the run
+as `--ego` / `--ego-color`. The engine writes them into the run's copy of the yaml
+(`CarlaSetup.EgoBlueprint` / `EgoColor`); the scenario file itself is not edited.
+
+**Pictures.** `Carla/vehicles/preview.py` renders the bundle's source model on this
+machine, once, into `~/.fixs/vehicles/<id>/preview/`. A render is stored as the car
+with grey paint plus the paint mask (from the manifest's `materials.paint`), so a new
+paint colour is a blend, not a re-render. A rig-only release, which has no source
+model, ships the same layers in its `preview/` (`prep_vehicle.py --pack` adds them).
+
 ## How it is built: the engine is the backend
 
 The window does not implement co-simulation. Each button starts `run_cosim` with
@@ -37,7 +67,8 @@ These are ordinary `run_cosim` flags. Scripts can use them too.
 
 | Flag | What it does |
 |---|---|
-| `--list apps\|maps\|setups` | the declared apps (with the staged path of each scenario yaml), the maps on this machine merged with the map library, the saved run setups |
+| `--list apps\|maps\|setups\|vehicles` | the declared apps (with the staged path of each scenario yaml), the maps on this machine merged with the map library, the saved run setups, the ego cars (library and stock) with their data sets |
+| `--ego BLUEPRINT`, `--ego-color R,G,B` | the ego car and paint for this run, instead of the scenario's; saved with the setup like the other flags |
 | `--json` | with `--list`, `--doctor`, `--version`: one JSON document on stdout; anything else printed on the way goes to stderr |
 | `--stop-file PATH` | stops the run as Ctrl+C would, as soon as `PATH` exists (env `FIXS_STOP_FILE`) |
 | `--setup --carla-mode packaged\|source\|client` | CARLA setup with no prompts: `--carla-root`, `--ue4-root`, `--env-python` |
@@ -96,3 +127,8 @@ doesn't need the window; it keeps using `--serve` / `--peer`.
   against real child processes.
 - `tests/Python/unit/test_gui_window.py`: the window against a canned backend,
   offscreen. Skipped when PySide6 isn't installed.
+- `tests/Python/unit/test_gui_car.py`: the car row, the flags a pick becomes, the
+  car picker.
+- `tests/Python/unit/test_ego_vehicle_row.py`: `--ego` / `--ego-color` in the engine.
+- `tests/Python/unit/test_vehicle_summary_preview.py`: `--list vehicles` and the
+  repaintable preview.

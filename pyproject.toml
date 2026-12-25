@@ -22,6 +22,8 @@ dependencies = [
     "pytest",
     "pyyaml",
     "shapely",
+    # The FIXS window's map view places OpenDRIVE and SUMO geometry on map tiles.
+    "pyproj",
     "lxml",
     # ViewSetup camera windows, recordings and their HUD (Carla/VirEnv/CarlaViews.py, CarlaHud.py).
     "opencv-python",
