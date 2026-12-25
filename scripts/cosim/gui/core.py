@@ -267,12 +267,13 @@ def car_choice(config, state=None):
         os.path.normcase(os.path.abspath(config)) if config else "", {}))
 
 
-def set_car_choice(config, ego, ego_color):
+def set_car_choice(config, ego, ego_color, plate=None):
+    """Remember the car, paint and plate ({"text", "style"}, shown in the window only)."""
     doc = load_gui_state()
     cars = doc.setdefault("cars", {})
     key = os.path.normcase(os.path.abspath(config)) if config else ""
-    if ego or ego_color:
-        cars[key] = {"ego": ego, "ego_color": ego_color}
+    if ego or ego_color or plate:
+        cars[key] = {"ego": ego, "ego_color": ego_color, **({"plate": plate} if plate else {})}
     else:
         cars.pop(key, None)
     save_gui_state(doc)
