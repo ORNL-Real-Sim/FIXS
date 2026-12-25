@@ -378,7 +378,7 @@ class RunTab(QWidget):
 
         # Car card
         self.car_card = Card("Car")
-        self.car_thumb = Picture(260, 130)
+        self.car_thumb = Picture(260, 170)
         self.car_text = QLabel(wordWrap=True)
         self.car_btn = QPushButton("Change car…")
         self.car_btn.clicked.connect(self._pick_car)
@@ -389,7 +389,7 @@ class RunTab(QWidget):
 
         # Track card
         self.track_card = Card("Track")
-        self.track_thumb = Picture(300, 130)
+        self.track_thumb = Picture(300, 170)
         self.track_card.body.addWidget(self.track_thumb)
         self.track_card.body.addWidget(self.map_box)
         self.track_card.body.addWidget(self.map_info)
@@ -486,12 +486,20 @@ class RunTab(QWidget):
         self.split = QSplitter(Qt.Orientation.Vertical)
         self.split.addWidget(body)
         self.split.addWidget(self.log)
-        self.split.setStretchFactor(0, 3)
-        self.split.setStretchFactor(1, 1)
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 0)
+        self._sized = False
         lay = QVBoxLayout(self)
         lay.addLayout(top)
         lay.addWidget(self.split, 1)
         self.list_btn.setChecked(bool(core.ui_pref("setups_panel", False)))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._sized:                   # the log starts small; a run grows it
+            self._sized = True
+            total = sum(self.split.sizes()) or self.height()
+            self.split.setSizes([total - 120, 120])
 
     def _build_track_extras(self):
         """Route row and map buttons under the track picture."""
@@ -1253,6 +1261,8 @@ class MachineTab(QWidget):
         ol.setContentsMargins(0, 0, 0, 0)
         ol.addWidget(style.caption("OUTPUT OF THE LAST TASK"))
         ol.addWidget(self.log, 1)
+        out.setVisible(False)                 # shown once a task runs
+        self.out = out
         left = QSplitter(Qt.Orientation.Vertical)
         left.addWidget(scroll)
         left.addWidget(out)
@@ -1458,6 +1468,7 @@ class MachineTab(QWidget):
             QMessageBox.information(self, "FIXS", "A run is in progress. Stop the run first.")
             return
         self.task_name = name
+        self.out.setVisible(True)
         argv = self.runner.start(args, self.pipe.line.emit, self.pipe.exited.emit,
                                  stoppable=False)
         self.log.note(f"=== {core.format_command(argv)}")
