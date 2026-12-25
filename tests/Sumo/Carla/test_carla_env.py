@@ -1499,3 +1499,21 @@ def test_sumo_args_from_the_command_line():
                                        cli="--no-warnings")
     assert "--no-warnings" in cmd and cmd[cmd.index("--no-warnings") + 1:][:1] != [""]
 
+
+def _threads(cmd):
+    return [cmd[i + 1] for i, c in enumerate(cmd) if c == "--threads"]
+
+
+def test_sumo_gui_runs_single_threaded():
+    """A sumocfg's <threads value="16"/> deadlocked sumo-gui mid-step (mclean_xodr, t=28958.7);
+    the command line overrides it for the GUI only, and an explicit --threads still wins."""
+    gui, _ = run_cosim.sumo_launch_cmd("x.sumocfg", 1337, 1, True, True)
+    assert _threads(gui) == ["1"]
+    headless, _ = run_cosim.sumo_launch_cmd("x.sumocfg", 1337, 1, False, True)
+    assert _threads(headless) == []
+    mine, _ = run_cosim.sumo_launch_cmd("x.sumocfg", 1337, 1, True, True, cli="--threads 4")
+    assert _threads(mine) == ["4"]
+    app, _ = run_cosim.sumo_launch_cmd("x.sumocfg", 1337, 1, True, True,
+                                       {"id": "a", "sumo_args": {"--threads": "2"}})
+    assert _threads(app) == ["2"]
+
