@@ -11,6 +11,7 @@ The Real-Sim interface is configured through YAML files (for example `config.yam
 | EnableRealSim | bool | true | Master switch for the interface. |
 | EnableVerboseLog | bool | false | Enables detailed logging in TrafficLayer and companion tools. |
 | EnableTimingReport | bool | false | TrafficLayer prints one line every 10 s of simulation time: wall ms per tick, the real-time factor, the split into SUMO step / reading SUMO / clients / writing SUMO, and each client's share with its relayed TraCI calls. A whole-run line follows at the end. Off, TrafficLayer still warns once per client whose relayed TraCI calls take more than 10% of the tick. |
+| PublishSubscribedOnly | bool | false | TrafficLayer sends each client only the vehicles its own `VehicleSubscription` covers, instead of every client receiving every subscribed vehicle. A port subscribing `ego` at radius 0 then gets the ego alone even when another port subscribes `all`. Radius subscriptions are checked against that port's own radius, which needs `positionX`/`positionY` in `VehicleMessageField`; without them a vehicle inside the largest radius is delivered. SUMO only; CarMaker ports are unaffected. |
 | SimulationEndTime | double | 90000 | End time (seconds). Large default keeps the session open until external shutdown. |
 | EnableExternalDynamics | bool | false | When true, SUMO speed updates use `setPreviousSpeed` so acceleration limits are respected. |
 | VehicleMessageField | string list | All supported fields | Controls which vehicle fields are exchanged. Provide a subset if bandwidth is a concern. Must include `id`, `speed`, and one of `speedDesired` or `accelerationDesired`. |
@@ -52,7 +53,7 @@ Both are SUMO-only today; TrafficLayer does not own the VISSIM clock (the Driver
 DLL does), and a VISSIM config that sets either key is rejected at startup rather than
 silently ignored.
 
-> **Renamed in v0.9.0 (#86).** `SimulationMode` and `SimulationModeParameter` are gone —
+> **Renamed (#86).** `SimulationMode` and `SimulationModeParameter` are gone —
 > the "bitfield" never behaved like one (`5` was a duplicate of `4`, and `3`/`6`/`7`
 > silently meant `0`). `SimulationMode: 1` becomes `WarmUpUntilEgoEntry: true`,
 > `SimulationMode: 4` + `SimulationModeParameter: T` becomes `WarmUpTime: T`, and
@@ -157,6 +158,41 @@ XilSetup:
   Rig:
     StopTimeout: 120     # a driver ramps down by hand
 ```
+
+### Rig protocol (`Transport: udp`)
+
+`UdpRig` (`CommonLib/xil/link.py`) talks to the rig in lockstep over UDP: commands go to
+the `XilSetup` ip and port, answers come back on the controller's reply port. Every
+packet is little-endian float32. The first value is a speed, or a control code when it
+is a negative whole number, so a receiver reads the code from the first value, not from
+the packet's size.
+
+| Direction | Packet | Bytes | Meaning |
+| --- | --- | --- | --- |
+| host -> rig | `(-2, v0, HHMMSS)` | 12 | START: ramp to `v0` m/s and start logging. |
+| host -> rig | `(vref, aref)` | 8 | One step. |
+| host -> rig | `(-5, aref)` | 8 | EMERGENCY step (only with `Rig.EmergencyCode: true`). |
+| host -> rig | `(-3, 0)` | 8 | STOP: the car goes back to the rig. |
+| rig -> host | `(-1, 0)` | 8 | HELLO, on start-up. |
+| rig -> host | `(-2, v)` | 8 | START answered, settled at `v`. |
+| rig -> host | `(speed, 0)` | 8 | The answer to one step. |
+| rig -> host | `(-3, v)` | 8 | STOP answered, released at `v`. |
+| rig -> host | `(-4, v)` | 8 | FAULT or e-stop. The run ends with an error. |
+
+START and STOP are resent every second until answered, and the rig answers each repeat.
+The rig must ramp down on its own when no packet arrives for a few seconds, since a
+killed FIXS never sends STOP.
+
+`HHMMSS` is FIXS's local clock at the run's first START as a whole number (14:32:05 is
+`143205`), the same on every resend. The rig names its log `dyno_<its date>_<HHMMSS>.csv`,
+so a log can be matched to its FIXS run. The rig takes the date from its own clock: if it
+receives `23xxxx` while its clock reads `00xxxx` it uses yesterday's date, and for
+`00xxxx` at `23xxxx` tomorrow's.
+
+FIXS records the stamp in the run's `dyno_events.txt` (in `FIXS_RUN_DIR`) as a line
+`HH:MM:SS  [rig] START stamp 143205 (2026-12-08 14:32:05)`, and on the rig object as
+`rig.start_stamp`. A `run_cosim --run-info` file gets `start_stamp` and `start_date`, and
+`"rig_fault": true` when the rig reported FAULT during the run.
 
 When the application layer is disabled but XIL is enabled, the interface automatically reuses the XIL vehicle subscriptions to seed outbound traffic.
 
@@ -270,6 +306,12 @@ Still accepted so older configs run unchanged. An `EgoSetup` key wins over its l
 | CarlaTimeStep | double | 0 (= the FIXS feed) | CARLA world step, i.e. `fixed_delta_seconds`. Must be the FIXS feed period or an exact divisor of it (0.1 / 0.05 / 0.025 / 0.02 / 0.01): the exchange boundary is tested on the feed grid, so a tick that does not divide it never lands on one and the bridge would exchange nothing. Finer than the feed makes the bridge interpolate traffic — position **and** heading — across the sub-steps, exactly as the CarMaker host does at 0.001 s. |
 | TrafficRefreshRate | double | 0 (= every tick) | How often traffic poses are **re-applied**. Same meaning as the CarMakerSetup key above; **not** the feed period. Must be ≥ `CarlaTimeStep` and have a whole reciprocal. Coarser than the tick = fewer `ApplyBatch` calls on a heavy scene while physics and sensors still run at the tick rate. |
 | InterestedIds | string list | `["ego"]` | Vehicle IDs that receive mirrored CARLA updates. Should be subset of VehicleSubscription. |
+| FarTrafficProxyRadius | double | 0 (off) | Metres. Traffic farther than this from the ego, every `InterestedIds` vehicle, every carla `ViewSetup` target and the CARLA window is drawn as a static car body (`static.prop.mesh`) instead of a vehicle actor; inside it, and for those vehicles themselves, it is a vehicle actor as before. CARLA charges every tick for each vehicle actor that exists, so on a heavy scene this is most of the tick. A vehicle crossing the radius changes body in the tick it crosses (10 m hysteresis). A proxy is purely visual (collisions off: rays, sensors and physics pass through it), has no wheels turning, no lights and the mesh's own paint, so pick a radius beyond what a camera shows in detail. Python bridge only. |
+| FarTrafficProxyPool | int | 0 | Proxies made at start-up, during the warm-up, so the traffic's arrival does not spawn them in one exchange. Spread over the bodies the way the vehicles draw their models; when a body runs out, a free one of the nearest length stands in. Proxies are kept for the whole run (a parked mesh costs next to nothing per tick). The bridge prints the size that would have covered the run at shutdown. 0 spawns them on demand. Python bridge only. |
+| ParkOutOfView | bool | true | Where parked actors (unused `SpareVehiclePool` vehicles and `FarTrafficProxyPool` proxies) wait: 15 km above the map's centre, where no view camera's frame reaches, instead of 200–300 m below it, where a street-level camera still sees and draws them. Python bridge only. |
+| DestroyActorsOnExit | bool | true | When the bridge exits it destroys every vehicle and proxy it made (a physics ego is destroyed in any case), so a CARLA kept running starts the next run empty. Python bridge only. |
+| ViewPrewarm | bool | true | CARLA `ViewSetup` cameras are made unattached at start-up and rendered for a few ticks, then moved onto their target each tick, instead of being created when the target first appears. A camera created mid-run stalls the ticks right after it. Python bridge only. |
+| RenderWhileWaiting | bool | true | While the bridge waits more than 0.5 s for an exchange before the ego enters (a warm-up it sits out), CARLA renders asynchronously; synchronous mode is restored before the exchange is processed. A synchronous CARLA draws nothing while it waits, the GPU drops to its idle clock, and the first frames after the ego enters then run at a fraction of its speed. Python bridge only. |
 | EgoBlueprint | string | `"vehicle.tesla.model3"` | Blueprint of the ego. A physics ego (`EgoSetup.Dynamics: virenv`) always uses it. A mirrored ego (`Dynamics: traffic`) uses it only when the yaml sets this key; otherwise it is drawn from the vehicle-class pools like any other vehicle (Python bridge; `VirCarlaEnv.exe` keeps the pools). A library vehicle installed with `Carla/import_vehicle.py` is named here like a stock one, e.g. `vehicle.kia.ev6`; `run_cosim` checks before launch that the local CARLA has it and offers to import it if not. |
 | EgoColor | string or list | `""` (the blueprint's own pick) | Paint of the ego, `"R,G,B"` or `[R, G, B]`, integers 0..255; anything else is refused at startup. Applied through the blueprint's `color` attribute, to a physics ego and to a mirrored ego. Python bridge only. |
 | EgoVehicleManifest | string | `""` | The `vehicle.yaml` of a library vehicle, relative to where the run is started. Empty: the manifest `import_vehicle.py` installed for `EgoBlueprint` (`~/.fixs/vehicles/<id>/bundle/vehicle.yaml`), if there is one. When a manifest applies, a physics ego gets its `physics` and `wheels` values through `apply_physics_control` right after spawning; values the manifest leaves out keep the blueprint's. A stock blueprint has no manifest and is unaffected. A manifest whose `id` is not `EgoBlueprint` is refused. Python bridge only. |
@@ -430,7 +472,18 @@ On slot k >= 1, relative `DataLogSetup.DataLogPath` and `ViewSetup` `Record` pat
 run id as their last folder. Every run (slot 0 included) writes `fixs_run.json` (slot,
 ports, the yaml the stack read and its sha256) and `stack_config.yaml` (a copy of that
 yaml) into its run dir, `FIXS_RUN_DIR`, for the application to keep with its results.
-`run_cosim --list` shows each run's slot and ports.
+Under `run_cosim --batch` that dir is the run's `fixs/` folder in the batch folder, and is
+kept. `run_cosim --list` shows each run's slot and ports.
+
+An application ends a run cleanly with `fixs.finish(reason)`, for example when its trip
+is done. In the calling process `fixs.running` goes false and the next `fixs.recv()`
+raises `fixs.Shutdown`. The Python bridge stops at its next tick boundary and runs its
+normal shutdown, the rig's STOP included, and `run_cosim` exits with the bridge's code (0
+for a clean shutdown). Only the Python bridge stops at that tick. Outside `run_cosim` the
+call only ends the caller's own loop.
+
+`run_cosim` exits non-zero when a component of the stack (TrafficLayer, the app, the CARLA
+host's connection) breaks while the co-sim is running.
 
 ## Vehicle Message Field Specifications
 

@@ -16,8 +16,12 @@ dependencies:
   - pytest
   - pyyaml
   - shapely
+  # Carla/utils/tl_gantry.py projects a RoadRunner GeoJSON (lon/lat) into the SUMO net's frame.
+  - pyproj
   # standalone/run_synchronization/sumo_integration/sumo_simulation.py imports lxml.etree.
   - lxml
+  # CommonLib/fixs/batch.py reads and writes run sheets (run_cosim --batch).
+  - openpyxl
   # No vs2015_runtime / vc14_runtime: win-64 only, and python pulls them in on Windows.
   - pip
   - pip:

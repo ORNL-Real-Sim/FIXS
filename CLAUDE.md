@@ -129,7 +129,7 @@ Key configuration parameters:
 
 ### Warm-up (#86, replaced SimulationMode)
 
-`SimulationMode` / `SimulationModeParameter` were removed in 0.9.0. They were documented
+`SimulationMode` / `SimulationModeParameter` were removed (#86). They were documented
 as a bitfield but never were one — the code tested `4||5` and `1||2` as identical
 branches, and 3/6/7 silently meant 0. No config in FIXS or FIXS_Applications set them, so
 they were dropped outright with no compatibility shim.
@@ -189,7 +189,7 @@ Tests are organized by scenario (CoordMerge, DelayedConnection, Elevation, etc.)
 
 **Invariant:** every merged FIXS commit must point to a `ProprietaryFiles/main` commit, never to a feature-branch tip. This way anyone cloning FIXS gets a stable, reviewed PF state.
 
-**Branching:** PF uses `main` only (no `dev` branch in this flow). Feature branches target `main` directly. FIXS keeps its own `dev_v0.X.0` → `main` line because FIXS bundles multiple issues per release; PF is small and atomic per change, so it doesn't need a staging branch.
+**Branching:** PF uses `main` only (no `dev` branch in this flow). Feature branches target `main` directly. FIXS keeps its own `dev_vX.Y.Z` → `main` line because FIXS bundles multiple issues per release; PF is small and atomic per change, so it doesn't need a staging branch.
 
 **When your changes touch `ProprietaryFiles`:**
 
@@ -208,7 +208,7 @@ git push origin maintenance/NNN_short_desc
 
 # Step 3: Open BOTH PRs in parallel, cross-referencing each other:
 #   - ProprietaryFiles PR  →  PF/main
-#   - FIXS PR              →  dev_v0.X.0
+#   - FIXS PR              →  dev_vX.Y.Z
 
 # Step 4: Review both together. When both have approval:
 #   (a) Merge the ProprietaryFiles PR first
@@ -488,7 +488,7 @@ Forward-looking decisions for unifying the virtual-environment bridges (CarMaker
 *Honest notes for Claude to reason about when assisting — not for user-facing docs.*
 
 ### High-priority debt
-- **`TrafficHelper.cpp` (~1743 lines)** — SUMO and VISSIM logic is fully interleaved; tracked in milestone 0.8.0. Avoid adding to it; route new functionality to helper sub-files instead.
+- **`TrafficHelper.cpp` (~1743 lines)** — SUMO and VISSIM logic is fully interleaved. Avoid adding to it; route new functionality to helper sub-files instead.
 - **`mainTrafficLayer.cpp` (~1396 lines)** — The main() function does too much directly. Issue #113 tracks a refactor. Prefer adding logic in helper classes, not directly in main.
 - **`ConfigHelper.cpp` (~1169 lines)** — Has dead `// TODO: add code` branches and commented-out error blocks; safe to clean up but not urgent.
 - **`MsgHelper.py` (~680 lines)** — Likely has dead code paths. Any changes there should be narrow and tested; full audit deferred.

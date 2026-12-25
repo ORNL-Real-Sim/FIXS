@@ -223,98 +223,15 @@ void TrafficHelper::connectionSetup(string trafficIp, int trafficPort, int nClie
 	/********************************************
 	* GET VEH SUBSCRIPTION
 	*********************************************/
-	//VehDataSubscribeList.push_back(libsumo::TRACI_ID_LIST);
-	VehDataSubscribeList.push_back(libsumo::VAR_TYPE);
-	VehDataSubscribeList.push_back(libsumo::VAR_SPEED);
-	VehDataSubscribeList.push_back(libsumo::VAR_POSITION3D);
-	VehDataSubscribeList.push_back(libsumo::VAR_ANGLE); // north 0 deg, clockwise
-	VehDataSubscribeList.push_back(libsumo::VAR_COLOR);
-	VehDataSubscribeList.push_back(libsumo::VAR_ROAD_ID);
-	VehDataSubscribeList.push_back(libsumo::VAR_LANE_INDEX);
-	VehDataSubscribeList.push_back(libsumo::VAR_DISTANCE);
-	VehDataSubscribeList.push_back(libsumo::VAR_LANEPOSITION);
-
-	VehDataSubscribeList.push_back(libsumo::VAR_LANE_ID);
-	VehDataSubscribeList.push_back(libsumo::VAR_VEHICLECLASS);
-	VehDataSubscribeList.push_back(libsumo::VAR_ROUTE_INDEX);
-	// #177 Phase 2: route id keys the per-route TLS map and detects reroutes
-	// (a reroute changes the route id), so the map is never stale. Subscribed
-	// (not per-veh getRouteID) to keep it free per step.
-	VehDataSubscribeList.push_back(libsumo::VAR_ROUTE_ID);
-
-	// testing new data
-	VehDataSubscribeList.push_back(libsumo::VAR_ACCELERATION);
-	//// no speedDesired accelerationDesired
-	//// will return id and distance
-	//VehDataSubscribeList.push_back(libsumo::VAR_LEADER);
-	//// then need to query speed of that vehicle
-	//// or use followSpeed??
-	//VehDataSubscribeList.push_back(libsumo::VAR_FOLLOW_SPEED);
-	// signal light
-	// will return tlsID (signal light id), tlsIndex (signal head id), distance, state
-	//VehDataSubscribeList.push_back(libsumo::VAR_NEXT_TLS);
-	// speed limit
-	VehDataSubscribeList.push_back(libsumo::VAR_ALLOWED_SPEED);
-	VehDataSubscribeList.push_back(libsumo::VAR_SPEED_FACTOR);
-	// get next speed limit
-	// handle it at beginning when this vehicle enters
-	// #86: subscribed but never read -- parserSumoSubscription has no
-	// VehDataSubscribeTraciResults[VAR_VIA] anywhere, so SUMO serialises a string
-	// list per vehicle per step that is then discarded. Commented rather than
-	// deleted: it is one of the few upcoming-route variables, and whoever wants
-	// it back should see that it used to be here.
-	//VehDataSubscribeList.push_back(libsumo::VAR_VIA);
-	// next link
-	// retrieved as part of the speed limit information
-	
-	//// lane change
-	//// need to check if this even works
-	//VehDataSubscribeList.push_back(libsumo::CMD_CHANGELANE);
-
-	// get slope of the road
-	VehDataSubscribeList.push_back(libsumo::VAR_SLOPE);
-
-	// get signals
-	//Name	Bit
-	//VEH_SIGNAL_BLINKER_RIGHT	0
-	//VEH_SIGNAL_BLINKER_LEFT	1
-	//VEH_SIGNAL_BLINKER_EMERGENCY	2
-	//VEH_SIGNAL_BRAKELIGHT	3
-	//VEH_SIGNAL_FRONTLIGHT	4
-	//VEH_SIGNAL_FOGLIGHT	5
-	//VEH_SIGNAL_HIGHBEAM	6
-	//VEH_SIGNAL_BACKDRIVE	7
-	//VEH_SIGNAL_WIPER	8
-	//VEH_SIGNAL_DOOR_OPEN_LEFT	9
-	//VEH_SIGNAL_DOOR_OPEN_RIGHT	10
-	//VEH_SIGNAL_EMERGENCY_BLUE	11
-	//VEH_SIGNAL_EMERGENCY_RED	12
-	//VEH_SIGNAL_EMERGENCY_YELLOW	13
-	VehDataSubscribeList.push_back(libsumo::VAR_SIGNALS);
-
-	// Return the length, width, height of the vehicle
-	VehDataSubscribeList.push_back(libsumo::VAR_LENGTH);
-	VehDataSubscribeList.push_back(libsumo::VAR_WIDTH);
-	VehDataSubscribeList.push_back(libsumo::VAR_HEIGHT);
-	// -------------------
-	// These variables are subscribed for testing purposes
-	// -------------------
-	VehDataSubscribeList.push_back(libsumo::VAR_SPEED_WITHOUT_TRACI);
-
-
-
-	//VehDataSubscribeList.push_back(libsumo::VAR_NEXT_TLS); // Returns upcoming traffic lights, along with distanceand state [(tlsID, tlsIndex, distance, state), ...]
-
-	//VehDataSubscribeList.push_back(libsumo::VAR_LEADER);/*Returns the id of the leading vehicleand its distance, if the string is empty, no leader was found within the given range.Only vehicles ahead on the currently list of best lanes are considered(see above).This means, the leader is only valid until the next lane - change maneuver.The returned distance is measured from the ego vehicle front bumper + minGap to the back bumper of the leader vehicle.*/
-
-	//VehDataSubscribeList.push_back(libsumo::VAR_ALLOWED_SPEED); //Returns the maximum allowed speed on the current lane regarding speed factor in m/s for this vehicle.
-	//
-	//VehDataSubscribeList.push_back(libsumo::VAR_SPEED_FACTOR); // Returns the road speed multiplier for this vehicle[double]
-
-	//VehDataSubscribeList.push_back(libsumo::VAR_SLOPE); // Retrieves the slope at the current vehicle position in degrees
-
-
-
+	// Only what VehicleMessageField puts on the wire: SUMO serialises every subscribed
+	// variable for every subscribed vehicle every step.
+	VehDataSubscribeList = vehVarsForFields(VehicleMessageField_set, NEED_NEXT_TLS);
+	// a vehicle-type subscription is matched on the type field when publishing per port
+	if (!vehicleTypeSubscribedId_v.empty()
+		&& std::find(VehDataSubscribeList.begin(), VehDataSubscribeList.end(), libsumo::VAR_TYPE) == VehDataSubscribeList.end()) {
+		VehDataSubscribeList.push_back(libsumo::VAR_TYPE);
+	}
+	printf("Vehicle subscription: %d SUMO variables per vehicle\n", (int)VehDataSubscribeList.size());
 
 
 	/********************************************
@@ -1414,6 +1331,7 @@ int TrafficHelper::recvFromSUMO(double* simTime, MsgHelper& Msg_c) {
 
 		// this might make it slightly faster to not get repeated vehicles
 		unordered_set <string> processedVehId_us;
+		VehSources_um.clear();
 
 		// temp buffer to store all vehicle received
 		std::unordered_map <std::string, VehFullData_t> VehDataRecv_um_tmp;
@@ -1456,6 +1374,7 @@ int TrafficHelper::recvFromSUMO(double* simTime, MsgHelper& Msg_c) {
 			for (auto& iter : VehDataSubscribeResults) {
 
 				string tempvehId = iter.first;
+				VehSources_um[tempvehId].insert("v:" + it.first);
 
 				VehFullData_t CurVehData;
 
@@ -1498,6 +1417,7 @@ int TrafficHelper::recvFromSUMO(double* simTime, MsgHelper& Msg_c) {
 			libsumo::SubscriptionResults VehAllSubscribeRaw = SUMO_TRACI_NAMESPACE::Vehicle::getAllSubscriptionResults();
 			for (auto& iter : VehAllSubscribeRaw) {
 				string tempvehId = iter.first;
+				VehSources_um[tempvehId].insert("all");
 				if (processedVehId_us.find(tempvehId) != processedVehId_us.end()) {
 					continue;
 				}
@@ -1536,6 +1456,7 @@ int TrafficHelper::recvFromSUMO(double* simTime, MsgHelper& Msg_c) {
 			for (auto& iter : VehDataSubscribeResults) {
 
 				string tempvehId = iter.first;
+				VehSources_um[tempvehId].insert("p:" + poiName);
 
 				VehFullData_t CurVehData;
 
@@ -1578,6 +1499,7 @@ int TrafficHelper::recvFromSUMO(double* simTime, MsgHelper& Msg_c) {
 			for (auto& it : EdgeSubscribeRaw) {
 				for (auto& veh : it.second) {
 					const string& tempvehId = veh.first;
+					VehSources_um[tempvehId].insert("e:" + it.first);
 
 					// a vehicle within range of two subscribed edges is parsed once
 					if (!processedVehId_us.insert(tempvehId).second) {
@@ -1871,10 +1793,82 @@ int TrafficHelper::shouldSendVehicle(std::string vehicleId, double simTime) {
 }
 
 
+std::vector<int> TrafficHelper::vehVarsForFields(const std::unordered_set<std::string>& fields, bool needNextTls) {
+	std::vector<int> vars;
+	auto add = [&](int v) { if (std::find(vars.begin(), vars.end(), v) == vars.end()) vars.push_back(v); };
+	auto has = [&](std::initializer_list<const char*> names) {
+		for (const char* n : names) if (fields.count(n)) return true;
+		return false;
+	};
+	add(libsumo::VAR_SPEED);   // speed is mandatory on the wire, and speedDesired defaults to it
+	if (has({ "type" })) add(libsumo::VAR_TYPE);
+	if (has({ "vehicleClass", "speedLimitNext" })) add(libsumo::VAR_VEHICLECLASS);
+	if (has({ "acceleration" })) add(libsumo::VAR_ACCELERATION);
+	if (has({ "positionX", "positionY", "positionZ" })) add(libsumo::VAR_POSITION3D);
+	if (has({ "heading" })) add(libsumo::VAR_ANGLE);
+	if (has({ "color" })) add(libsumo::VAR_COLOR);
+	if (has({ "linkId" })) add(libsumo::VAR_ROAD_ID);
+	if (has({ "laneId" })) add(libsumo::VAR_LANE_INDEX);
+	if (has({ "distanceTravel" })) add(libsumo::VAR_DISTANCE);
+	if (has({ "speedLimit", "speedFreeFlow" })) { add(libsumo::VAR_ALLOWED_SPEED); add(libsumo::VAR_SPEED_FACTOR); }
+	if (has({ "linkIdNext", "speedLimitNext" })) add(libsumo::VAR_ROUTE_INDEX);
+	if (has({ "grade" })) add(libsumo::VAR_SLOPE);
+	if (has({ "length" })) add(libsumo::VAR_LENGTH);
+	if (has({ "width" })) add(libsumo::VAR_WIDTH);
+	if (has({ "height" })) add(libsumo::VAR_HEIGHT);
+	if (has({ "lightIndicators" })) add(libsumo::VAR_SIGNALS);
+	// the signal lookahead keys its cache on the route and odometer and picks the head by lane
+	if (needNextTls) {
+		add(libsumo::VAR_ROUTE_ID); add(libsumo::VAR_DISTANCE);
+		add(libsumo::VAR_LANE_ID); add(libsumo::VAR_ROUTE_INDEX);
+	}
+	return vars;
+}
+
+bool TrafficHelper::deliversTo(const SubscriptionVehicleList_t& sub, const VehFullData_t& v,
+	const std::unordered_map<std::string, VehFullData_t>& all) const {
+	if (sub.subscribeAllVehicle.first || sub.vehicleSubscribeId_v.count(v.id)) return true;
+	if (!sub.vehicleTypeSubscribedId_v.empty() && sub.vehicleTypeSubscribedId_v.count(v.type)) return true;
+	auto srcIt = VehSources_um.find(v.id);
+	if (srcIt == VehSources_um.end()) return false;
+	const bool havePos = VehicleMessageField_set.count("positionX") && VehicleMessageField_set.count("positionY");
+	auto within = [&](double x, double y, double r) {
+		if (!havePos) return true;   // cannot check without positions: deliver, as before this option
+		double dx = v.positionX - x, dy = v.positionY - y;
+		return dx * dx + dy * dy <= r * r;
+	};
+	for (const std::string& src : srcIt->second) {
+		const std::string key = src.size() > 2 ? src.substr(2) : "";
+		if (src.rfind("v:", 0) == 0) {
+			// SUMO's context runs at the largest radius any port asked for; re-check this port's own
+			auto rIt = sub.vehicleSubscribeId_v.find(key);
+			auto cIt = all.find(key);
+			if (rIt != sub.vehicleSubscribeId_v.end() && cIt != all.end()
+				&& within(cIt->second.positionX, cIt->second.positionY, rIt->second)) return true;
+		}
+		else if (src.rfind("p:", 0) == 0) {
+			auto pIt = sub.pointSubscribeId_v.find(key);
+			if (pIt != sub.pointSubscribeId_v.end()
+				&& within(std::get<0>(pIt->second), std::get<1>(pIt->second), std::get<3>(pIt->second))) return true;
+		}
+		else if (src.rfind("e:", 0) == 0) {
+			if (sub.edgeSubscribeId_v.count(key)) return true;
+		}
+	}
+	return false;
+}
+
 void TrafficHelper::parserSumoSubscription(libsumo::TraCIResults VehDataSubscribeTraciResults, std::string vehId, VehFullData_t& CurVehData) {
 
-	// if does not have this vehicle yet
-	if (VehicleId2EdgeList_um.find(vehId) == VehicleId2EdgeList_um.end()) {
+	// Only fields on the wire are subscribed; an absent variable leaves its field at the default.
+	auto result = [&](int var) -> std::shared_ptr<libsumo::TraCIResult> {
+		auto it = VehDataSubscribeTraciResults.find(var);
+		return it == VehDataSubscribeTraciResults.end() ? nullptr : it->second;
+	};
+	const bool haveRouteIndex = result(libsumo::VAR_ROUTE_INDEX) != nullptr;
+
+	// the route's edges feed linkIdNext and the signal lookahead; seeded once per vehicle
+	if (haveRouteIndex && VehicleId2EdgeList_um.find(vehId) == VehicleId2EdgeList_um.end()) {
 		vector <string> edgeList = SUMO_TRACI_NAMESPACE::Vehicle::getRoute(vehId);
 		VehicleId2EdgeList_um[vehId] = edgeList;
 		//vector <libsumo::TraCIConnection> nextLinkList = traci.vehicle.getNextLinks(vehId);
@@ -1889,47 +1883,30 @@ void TrafficHelper::parserSumoSubscription(libsumo::TraCIResults VehDataSubscrib
 	std::shared_ptr<libsumo::TraCIColor> tempColorPtr;
 	std::shared_ptr<libsumo::TraCIDouble> tempDoublePtr2;
 
+	CurVehData = VehFullData_t();   // zeroes the fields this config does not subscribe
 	CurVehData.id = vehId;
 
-	//for (int iD = 0; iD < VehDataSubscribeList.size(); iD++) {
-	tempStringPtr = static_pointer_cast<libsumo::TraCIString> (VehDataSubscribeTraciResults[libsumo::VAR_TYPE]);
-	CurVehData.type = tempStringPtr->value;
-
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_SPEED]);
-	CurVehData.speed = tempDoublePtr->value;
-
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_SPEED_WITHOUT_TRACI]);
-	float speedWithoutTraci = tempDoublePtr->value;
-
-
-	tempPositionPtr = static_pointer_cast<libsumo::TraCIPosition> (VehDataSubscribeTraciResults[libsumo::VAR_POSITION3D]);
-	CurVehData.positionX = tempPositionPtr->x;
-	CurVehData.positionY = tempPositionPtr->y;
-	CurVehData.positionZ = tempPositionPtr->z;
-
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_ANGLE]);
-	CurVehData.heading = tempDoublePtr->value;
-
-	tempColorPtr = static_pointer_cast<libsumo::TraCIColor> (VehDataSubscribeTraciResults[libsumo::VAR_COLOR]);
-	uint8_t r = tempColorPtr->r;
-	uint8_t g = tempColorPtr->g;
-	uint8_t b = tempColorPtr->b;
-	uint8_t a = tempColorPtr->a;
-	CurVehData.color = (r << 24) + (g << 16) + (b << 8) + a;
-
-	tempStringPtr = static_pointer_cast<libsumo::TraCIString> (VehDataSubscribeTraciResults[libsumo::VAR_ROAD_ID]);
-	CurVehData.linkId = tempStringPtr->value;
-
-	tempIntPtr = static_pointer_cast<libsumo::TraCIInt> (VehDataSubscribeTraciResults[libsumo::VAR_LANE_INDEX]);
-	CurVehData.laneId = (int32_t) tempIntPtr->value;
-
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_DISTANCE]);
-	//tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_LANEPOSITION]);
-	CurVehData.distanceTravel = (float) tempDoublePtr->value;
-
-
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_ACCELERATION]);
-	CurVehData.acceleration = tempDoublePtr->value;
+	if (auto r = result(libsumo::VAR_TYPE)) CurVehData.type = static_pointer_cast<libsumo::TraCIString>(r)->value;
+	if (auto r = result(libsumo::VAR_SPEED)) CurVehData.speed = static_pointer_cast<libsumo::TraCIDouble>(r)->value;
+	if (auto r = result(libsumo::VAR_POSITION3D)) {
+		tempPositionPtr = static_pointer_cast<libsumo::TraCIPosition>(r);
+		CurVehData.positionX = tempPositionPtr->x;
+		CurVehData.positionY = tempPositionPtr->y;
+		CurVehData.positionZ = tempPositionPtr->z;
+	}
+	if (auto r = result(libsumo::VAR_ANGLE)) CurVehData.heading = static_pointer_cast<libsumo::TraCIDouble>(r)->value;
+	if (auto r = result(libsumo::VAR_COLOR)) {
+		tempColorPtr = static_pointer_cast<libsumo::TraCIColor>(r);
+		uint8_t cr = tempColorPtr->r;
+		uint8_t cg = tempColorPtr->g;
+		uint8_t cb = tempColorPtr->b;
+		uint8_t ca = tempColorPtr->a;
+		CurVehData.color = (cr << 24) + (cg << 16) + (cb << 8) + ca;
+	}
+	if (auto r = result(libsumo::VAR_ROAD_ID)) CurVehData.linkId = static_pointer_cast<libsumo::TraCIString>(r)->value;
+	if (auto r = result(libsumo::VAR_LANE_INDEX)) CurVehData.laneId = (int32_t)static_pointer_cast<libsumo::TraCIInt>(r)->value;
+	if (auto r = result(libsumo::VAR_DISTANCE)) CurVehData.distanceTravel = (float)static_pointer_cast<libsumo::TraCIDouble>(r)->value;
+	if (auto r = result(libsumo::VAR_ACCELERATION)) CurVehData.acceleration = static_pointer_cast<libsumo::TraCIDouble>(r)->value;
 
 	CurVehData.speedDesired = CurVehData.speed;
 	CurVehData.accelerationDesired = 0.0;
@@ -2160,17 +2137,16 @@ void TrafficHelper::parserSumoSubscription(libsumo::TraCIResults VehDataSubscrib
 	}
 
 	// retrieve next speed limit
-	vector <string> edgeRouteList = VehicleId2EdgeList_um[vehId];
-
-	tempIntPtr = static_pointer_cast<libsumo::TraCIInt> (VehDataSubscribeTraciResults[libsumo::VAR_ROUTE_INDEX]);
-	int edgeListIdx = tempIntPtr->value;
 	CurVehData.linkIdNext = "";
-	if (edgeListIdx + 1 < edgeRouteList.size()) {
-		CurVehData.linkIdNext = edgeRouteList[edgeListIdx + 1];
+	if (haveRouteIndex) {
+		const vector <string>& edgeRouteList = VehicleId2EdgeList_um[vehId];
+		int edgeListIdx = static_pointer_cast<libsumo::TraCIInt>(result(libsumo::VAR_ROUTE_INDEX))->value;
+		if (edgeListIdx + 1 < (int)edgeRouteList.size()) {
+			CurVehData.linkIdNext = edgeRouteList[edgeListIdx + 1];
+		}
 	}
 
-	tempStringPtr = static_pointer_cast<libsumo::TraCIString> (VehDataSubscribeTraciResults[libsumo::VAR_VEHICLECLASS]);
-	CurVehData.vehicleClass = tempStringPtr->value;
+	if (auto r = result(libsumo::VAR_VEHICLECLASS)) CurVehData.vehicleClass = static_pointer_cast<libsumo::TraCIString>(r)->value;
 
 	CurVehData.speedLimitNext = -1;
 	// if there is speed limit for next link and vehclass
@@ -2187,8 +2163,7 @@ void TrafficHelper::parserSumoSubscription(libsumo::TraCIResults VehDataSubscrib
 	//=================
 	// grade
 	//=================
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_SLOPE]);
-	CurVehData.grade = tempDoublePtr->value * kPi/180;
+	if (auto r = result(libsumo::VAR_SLOPE)) CurVehData.grade = static_pointer_cast<libsumo::TraCIDouble>(r)->value * kPi / 180;
 
 	//=================
 	// get lane change
@@ -2200,14 +2175,9 @@ void TrafficHelper::parserSumoSubscription(libsumo::TraCIResults VehDataSubscrib
 	//=================
 	// get length, width, height
 	//=================
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_LENGTH]);
-	CurVehData.length = tempDoublePtr->value;
-
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_WIDTH]);
-	CurVehData.width = tempDoublePtr->value;
-
-	tempDoublePtr = static_pointer_cast<libsumo::TraCIDouble> (VehDataSubscribeTraciResults[libsumo::VAR_HEIGHT]);
-	CurVehData.height = tempDoublePtr->value;
+	if (auto r = result(libsumo::VAR_LENGTH)) CurVehData.length = static_pointer_cast<libsumo::TraCIDouble>(r)->value;
+	if (auto r = result(libsumo::VAR_WIDTH)) CurVehData.width = static_pointer_cast<libsumo::TraCIDouble>(r)->value;
+	if (auto r = result(libsumo::VAR_HEIGHT)) CurVehData.height = static_pointer_cast<libsumo::TraCIDouble>(r)->value;
 	//=================
 	// get vehicle indicators
 	//=================
@@ -2226,9 +2196,7 @@ void TrafficHelper::parserSumoSubscription(libsumo::TraCIResults VehDataSubscrib
 	//VEH_SIGNAL_EMERGENCY_BLUE	11
 	//VEH_SIGNAL_EMERGENCY_RED	12
 	//VEH_SIGNAL_EMERGENCY_YELLOW	13
-	tempIntPtr = static_pointer_cast<libsumo::TraCIInt> (VehDataSubscribeTraciResults[libsumo::VAR_SIGNALS]);
-	// (n & (1 << k)) >> k
-	CurVehData.lightIndicators = tempIntPtr->value;
+	if (auto r = result(libsumo::VAR_SIGNALS)) CurVehData.lightIndicators = static_pointer_cast<libsumo::TraCIInt>(r)->value;
 }
 
 

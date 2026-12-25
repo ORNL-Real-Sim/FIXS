@@ -96,6 +96,15 @@ public:
 	// list of SUMO vehicle data id
 	std::vector<int> VehDataSubscribeList;
 
+	// The SUMO vehicle variables the given wire fields need, nothing else.
+	static std::vector<int> vehVarsForFields(const std::unordered_set<std::string>& fields, bool needNextTls);
+
+	// Which subscriptions returned each vehicle this step: "all", "v:<vehicle>", "p:<point>", "e:<edge>".
+	std::unordered_map<std::string, std::unordered_set<std::string>> VehSources_um;
+	// SimulationSetup.PublishSubscribedOnly: does this port's own subscription cover vehicle v?
+	bool deliversTo(const SubscriptionVehicleList_t& sub, const VehFullData_t& v,
+		const std::unordered_map<std::string, VehFullData_t>& all) const;
+
 
 	std::unordered_set <std::string> edgeSubscribeId_v;
 

@@ -472,6 +472,8 @@ jobs:
         env:
           # PR builds have no channel; any tag will do, it is only stamped and read back.
           TAG: ${{ steps.channel.outputs.tag || 'pr-build' }}
+          # The installer's GitHub API calls use it; anonymous ones share the runner IP's 60/hour.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           $zip = Get-ChildItem build -Filter 'fixs-build-*.zip' | Select-Object -First 1
           $root = Join-Path $env:RUNNER_TEMP 'consumer'
@@ -579,6 +581,9 @@ jobs:
       # focal image the bundle targets. linux-publish needs this job, so a bundle
       # that cannot install is never uploaded.
       - name: Install the packed zip as a consumer would (update_fixs.sh --zip)
+        env:
+          # The installer's GitHub API calls use it; anonymous ones share the runner IP's 60/hour.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           zip="$(ls dist/fixs-build-*-linux-x86_64.zip)"
           root="$RUNNER_TEMP/consumer"; mkdir -p "$root"
@@ -723,6 +728,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ needs.build-publish.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'consumer'
           & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update_fixs.ps1 -Root $root -Version $env:TAG -Repo $env:GITHUB_REPOSITORY
@@ -741,6 +747,7 @@ jobs:
       - name: update_fixs.sh --version <channel>
         env:
           TAG: ${{ needs.build-publish.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           root="$RUNNER_TEMP/consumer"; mkdir -p "$root"
           bash scripts/update_fixs.sh --root "$root" --version "$TAG" --repo "$GITHUB_REPOSITORY"
@@ -753,6 +760,7 @@ jobs:
       - name: The picker offers exactly the installable releases
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build-publish.outputs.tag }}
         run: |
           offered="$(bash scripts/update_fixs.sh --list --repo "$GITHUB_REPOSITORY" | sort)"

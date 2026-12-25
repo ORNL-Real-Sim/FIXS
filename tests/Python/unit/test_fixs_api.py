@@ -520,3 +520,49 @@ def test_close_is_idempotent():
     fixs.recv()
     fixs.close()
     fixs.close()
+
+
+# --- fixs.finish (#494) -------------------------------------------------------
+
+@pytest.fixture
+def _unfinished(monkeypatch):
+    monkeypatch.delenv('FIXS_RUN_DIR', raising=False)
+    yield
+    fixs._finishReason = None
+    fixs.close()
+
+
+def test_finish_outside_run_cosim_only_ends_this_loop(_unfinished):
+    _install([(1, 0.1, [_veh('ego')]), (1, 0.2, [_veh('ego')])])
+    fixs.recv()
+    fixs.send()
+    assert fixs.finish('trip done') is False
+    assert fixs.running is False
+    with pytest.raises(fixs.Shutdown, match='trip done'):
+        fixs.recv()
+    assert fixs._finishRequested() == 'trip done'
+
+
+def test_finish_under_run_cosim_tells_the_run(tmp_path, monkeypatch, _unfinished):
+    import json
+    monkeypatch.setenv('FIXS_RUN_DIR', str(tmp_path))
+    assert fixs._finishRequested() is None
+    assert fixs.finish('trip done') is True
+    assert fixs.finish('again') is True                     # the first reason is kept
+    record = json.loads((tmp_path / fixs.FINISH_FILE).read_text(encoding='utf-8'))
+    assert record['reason'] == 'trip done' and record['pid'] == os.getpid()
+    fixs._finishReason = None                               # as another process sees it
+    assert fixs._finishRequested() == 'trip done'
+
+
+def test_a_finish_in_the_app_reaches_the_bridge_process(tmp_path, monkeypatch, _unfinished):
+    import subprocess
+    import sys
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+    env = dict(os.environ, FIXS_RUN_DIR=str(tmp_path))
+    out = subprocess.run([sys.executable, '-c',
+                          "from CommonLib import fixs; print(fixs.finish('trip done'))"],
+                         cwd=root, env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and out.stdout.strip().endswith('True'), out.stderr
+    monkeypatch.setenv('FIXS_RUN_DIR', str(tmp_path))
+    assert fixs._finishRequested() == 'trip done'

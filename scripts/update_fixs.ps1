@@ -53,6 +53,10 @@ $ProgressPreference = 'SilentlyContinue'   # faster Invoke-WebRequest for large 
 
 $Api     = "https://api.github.com/repos/$Repo"
 $Headers = @{ 'User-Agent' = 'fixs-fetch'; 'Accept' = 'application/vnd.github+json' }
+# GitHub API calls only. With GITHUB_TOKEN set (as in CI) they are authenticated: anonymous
+# calls share 60 an hour with everything else leaving the same IP address.
+$ApiHeaders = $Headers.Clone()
+if ($env:GITHUB_TOKEN) { $ApiHeaders['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
 $DepsTag = 'fixs-native-deps'   # rolling release carrying the packed native runtimes
 
 if (-not $List -and -not $Root) { Write-Error '-Root is required.'; exit 1 }
@@ -114,7 +118,7 @@ function Get-BuildAsset($release) {
 }
 
 function Get-InstallableReleases {
-    $rels = Invoke-RestMethod -UseBasicParsing -Uri "$Api/releases?per_page=30" -Headers $Headers
+    $rels = Invoke-RestMethod -UseBasicParsing -Uri "$Api/releases?per_page=30" -Headers $ApiHeaders
     @($rels | Where-Object { -not $_.draft -and (Get-BuildAsset $_) })
 }
 
@@ -314,7 +318,7 @@ if ($Zip) {
     $asset   = [pscustomobject]@{ name = (Split-Path $Zip -Leaf) }
 } elseif ($Version) {
     try {
-        $release = Invoke-RestMethod -UseBasicParsing -Uri "$Api/releases/tags/$Version" -Headers $Headers
+        $release = Invoke-RestMethod -UseBasicParsing -Uri "$Api/releases/tags/$Version" -Headers $ApiHeaders
     } catch {
         Write-Error "Could not find FIXS release '$Version' at $Repo. $_"
         exit 1
@@ -426,7 +430,7 @@ try {
     # empty tree, so every Windows install failed with 0 DLLs. A plain HTTPS
     # download of the packed asset needs no git and no ref resolution.
     Write-Host "Fetching the native runtime from the '$DepsTag' release ..."
-    $depsRelease = Invoke-RestMethod -UseBasicParsing -Uri "$Api/releases/tags/$DepsTag" -Headers $Headers
+    $depsRelease = Invoke-RestMethod -UseBasicParsing -Uri "$Api/releases/tags/$DepsTag" -Headers $ApiHeaders
     # Pinned to the SUMO version this bundle was built against, and to this
     # platform. See Select-NativeAsset for why neither is optional.
     $sumoAsset = Select-NativeAsset $depsRelease.assets 'libsumo' (Get-BundleDepVersion 'SUMO')

@@ -5,10 +5,13 @@ START/STOP acknowledged with the code in the speed slot.
 
 Run:  pytest tests/Python/unit/test_xil_rig.py -v
 """
+import json
 import os
 import socket
+import struct
 import sys
 import threading
+import time
 
 import pytest
 
@@ -38,6 +41,7 @@ class FakeRig(threading.Thread):
         self.reply_port = _free_udp_port()
         self.answer = answer
         self.got = []
+        self.raw = []
         self.done = False
 
     def run(self):
@@ -48,8 +52,9 @@ class FakeRig(threading.Thread):
                 continue
             except OSError:
                 return
-            pkt = unpack(data)
+            pkt = unpack(data)                  # the code is the first value, whatever the size
             self.got.append(pkt)
+            self.raw.append(data)
             for out in self.answer(*pkt) or ():
                 self.sock.sendto(pack(*out), ('127.0.0.1', self.reply_port))
 
@@ -359,3 +364,97 @@ def test_rig_events_go_to_the_run_folder(tmp_path, monkeypatch):
     assert len(lines) == 1 and lines[0].endswith('[rig] ready at 0.00 m/s')
     monkeypatch.delenv('FIXS_RUN_DIR')
     assert UdpRig('127.0.0.1', 1, 0, log=lambda msg: None).events is None
+
+
+def _code_of(data):
+    return code(struct.unpack_from('<f', data)[0])
+
+
+def test_start_carries_the_stamp_in_12_bytes_and_everything_else_is_8():
+    fake, rig = _rig(_bench)
+    try:
+        rig.start(4.0)
+        rig.exchange(10.0, 0.5, 0.05)
+        rig.stop()
+        start, step, stop = fake.raw
+        assert start == struct.pack('<3f', START, 4.0, rig.start_stamp)
+        assert len(step) == 8 and len(stop) == 8 and _code_of(stop) == STOP
+        assert 0 <= rig.start_stamp <= 235959
+        t = rig.start_time
+        assert rig.start_stamp == t.tm_hour * 10000 + t.tm_min * 100 + t.tm_sec
+    finally:
+        rig.close()
+        fake.stop()
+
+
+def test_the_stamp_is_the_same_on_every_resend(monkeypatch):
+    import CommonLib.xil.link as link
+    clock = iter([time.struct_time((2026, 12, 8, 23, 59, 58, 1, 342, 0)),
+                  time.struct_time((2026, 12, 9, 0, 0, 1, 2, 343, 0))])
+    monkeypatch.setattr(link.time, 'localtime', lambda *a: next(clock))
+    seen = []
+
+    def late(s, a):
+        seen.append(s)
+        return _bench(s, a) if len(seen) >= 3 else []
+    fake, rig = _rig(late)
+    try:
+        rig.start(0.0)
+        starts = [d for d in fake.raw if _code_of(d) == START]
+        assert len(starts) == 3 and len(set(starts)) == 1
+        assert struct.unpack('<3f', starts[0])[2] == 235958.0 == rig.start_stamp
+        rig.stop()
+        rig.start(0.0)                       # still this run: the stamp does not move
+        assert struct.unpack('<3f', fake.raw[-1])[2] == 235958.0
+    finally:
+        rig.close()
+        fake.stop()
+
+
+def test_the_stamp_is_recorded_in_the_run_folder(tmp_path, monkeypatch):
+    import CommonLib.xil.link as link
+    monkeypatch.setenv('FIXS_RUN_DIR', str(tmp_path))
+    monkeypatch.setattr(link.time, 'localtime',
+                        lambda *a: time.struct_time((2026, 12, 8, 14, 32, 5, 1, 342, 0)))
+    fake, rig = _rig(_bench)
+    try:
+        rig.start(0.0)
+        assert rig.start_stamp == 143205
+        lines = (tmp_path / 'dyno_events.txt').read_text(encoding='utf-8').splitlines()
+        assert any(l.endswith('[rig] START stamp 143205 (2026-12-08 14:32:05)') for l in lines)
+        assert json.loads((tmp_path / 'rig_start.json').read_text()) == {
+            'start_stamp': 143205, 'start_date': '2026-12-08'}
+        assert not (tmp_path / 'rig_fault.json').exists()
+    finally:
+        rig.close()
+        fake.stop()
+
+
+@pytest.mark.parametrize('when', ['step', 'start'])
+def test_a_fault_is_marked_in_the_run_folder(tmp_path, monkeypatch, when):
+    monkeypatch.setenv('FIXS_RUN_DIR', str(tmp_path))
+    answer = ((lambda s, a: _bench(s, a) if code(s) == START else [(FAULT, 3.0)]) if when == 'step'
+              else (lambda s, a: [(FAULT, 0.0)]))
+    fake, rig = _rig(answer)
+    try:
+        with pytest.raises(RigError, match='fault'):
+            rig.start(0.0)
+            rig.exchange(5.0, 0.0, 0.05)
+        fault = json.loads((tmp_path / 'rig_fault.json').read_text())
+        assert 'fault' in fault['error']
+    finally:
+        rig.close()
+        fake.stop()
+
+
+def test_other_rig_errors_are_not_a_fault(tmp_path, monkeypatch):
+    monkeypatch.setenv('FIXS_RUN_DIR', str(tmp_path))
+    fake, rig = _rig(lambda s, a: _bench(s, a) if code(s) == START else [(HELLO, 0.0)])
+    try:
+        rig.start(0.0)
+        with pytest.raises(RigError, match='restarted'):
+            rig.exchange(5.0, 0.0, 0.05)
+        assert not (tmp_path / 'rig_fault.json').exists()
+    finally:
+        rig.close()
+        fake.stop()
