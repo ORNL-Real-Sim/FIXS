@@ -587,12 +587,17 @@ def _normalize_app(raw, schema=LEGACY_SCHEMA, base=None):
            "carla_args": carla_args,
            "requirements": requirements,
            "needs_map_sumo": needs_map_sumo,
+           # A drawn route can replace the app's: declared, or set below for an app with an
+           # ego.rou.xml, whose route fixs.sumo.scenario() swaps in itself.
+           "custom_route": bool(raw.get("custom_route")),
            "launch": launch}
     # Where the folder actually is, decided once, here, where the manifest that
     # declared it is still in hand. Everything downstream reads app['path'] and
     # never re-derives a location from a schema rule.
     if base is not None:
         app["path"] = _resolve_dir(app["dir"], schema, base)
+        if os.path.isfile(os.path.join(app["path"], "ego.rou.xml")):
+            app["custom_route"] = True
         # Same for the launcher. Under schema 2 `launch` carries its own path,
         # relative to the MANIFEST - so resolving it against the app folder (which
         # is that path's own parent) would double the prefix and look for

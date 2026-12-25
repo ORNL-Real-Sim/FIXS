@@ -16,6 +16,8 @@ dependencies:
   - pytest
   - pyyaml
   - shapely
+  # The FIXS window's map view places OpenDRIVE and SUMO geometry on map tiles.
+  - pyproj
   # standalone/run_synchronization/sumo_integration/sumo_simulation.py imports lxml.etree.
   - lxml
   # No vs2015_runtime / vc14_runtime: win-64 only, and python pulls them in on Windows.

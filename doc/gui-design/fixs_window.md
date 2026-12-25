@@ -70,6 +70,20 @@ with grey paint plus the paint mask (from the manifest's `materials.paint`), so 
 paint colour is a blend, not a re-render. A rig-only release, which has no source
 model, ships the same layers in its `preview/` (`prep_vehicle.py --pack` adds them).
 
+**Track and route.** The Track card is a live map of the run's map (`mapview.MapPreview`:
+scroll zooms, drag pans, Shift+scroll turns) with the app's own route dashed (read
+from the app's `ego.rou.xml`) and a custom route solid. **Open map…** opens the map
+window: the OpenDRIVE roads and the SUMO network on a Roads / Street map / Satellite
+background, a picker of every map (a library-only map can **Download road files**,
+`run_cosim --fetch-map NAME`, which caches the bundle without cooking it into CARLA),
+and the **Map library** panel (GitHub CLI installed and signed in, releases
+listable). **Edit route…** draws the ego route: click where it starts and where it
+ends, add stops by dragging the line; a click near a road takes whichever direction
+and carriageway routes. The route is saved under `~/.fixs/routes/`, remembered per
+scenario, and reaches the run as `--ego-route FILE`: `fixs.sumo.scenario()` swaps it
+in for the ego of any app with an `ego.rou.xml`, and a scenario with CARLA also gets
+`CarlaSetup.EgoRoutePoints` in the run's copy of the yaml.
+
 ## How it is built: the engine is the backend
 
 The window does not implement co-simulation. Each button starts `run_cosim` with

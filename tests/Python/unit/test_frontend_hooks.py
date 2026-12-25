@@ -141,7 +141,9 @@ def test_list_maps_merges_the_library_by_cooked_name(home):
     assert by["mlk_no_signal"]["cached"] and by["mlk_no_signal"]["library"]
     assert by["mlk_no_signal"]["location"] == "mlk"
     assert by["i24"] == {"name": "i24", "cooked": False, "cached": False,
-                         "library": True, "title": "I-24", "location": "i24"}
+                         "library": True, "title": "I-24", "location": "i24",
+                         # the map view's files: none, for a map not downloaded here
+                         "net": None, "xodr": None, "place": None, "center": None}
 
 
 # --------------------------------------------------------------------------- #

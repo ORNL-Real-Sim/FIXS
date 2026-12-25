@@ -293,6 +293,8 @@ class RunTab(QWidget):
         self.apps, self.maps, self.setups, self.last = [], [], {}, None
         self.vehicles, self.scen, self.sources = [], {}, {}
         self.car = {"ego": None, "ego_color": None}   # picked in the window for this scenario
+        self.route_path = None                          # custom ego route file, or None
+        self._mapdata, self._map_loading, self._thumbs = {}, set(), {}
         self.baseline = None             # the saved setup's values, when one is open
         self._loading = False
         self._build()
@@ -387,7 +389,10 @@ class RunTab(QWidget):
 
         # Track card
         self.track_card = Card("Track")
-        self.track_thumb = Picture(300, 170)
+        from .mapview import MapPreview
+        self.track_thumb = MapPreview()           # live: scroll zooms, drag pans, Shift+scroll turns
+        self.track_thumb.setMinimumHeight(220)
+        self.track_thumb.openRequested.connect(lambda: self._open_map("track"))
         self.track_card.body.addWidget(self.track_thumb)
         self.track_card.body.addWidget(self.map_box)
         self.track_card.body.addWidget(self.map_info)
@@ -500,7 +505,20 @@ class RunTab(QWidget):
             self.split.setSizes([total - 120, 120])
 
     def _build_track_extras(self):
-        """Route row and map buttons under the track picture (filled in by the map PR)."""
+        """Route row and map buttons under the track picture."""
+        self.route_text = QLabel(wordWrap=True)
+        self.track_btn = QPushButton("Open map…")
+        self.track_btn.setToolTip("See the roads, switch to another map of the library")
+        self.track_btn.clicked.connect(lambda: self._open_map("track"))
+        self.route_btn = QPushButton("Edit route…")
+        self.route_btn.setToolTip("Draw the road the ego drives: click where it starts and where it ends")
+        self.route_btn.clicked.connect(lambda: self._open_map("route"))
+        row = QHBoxLayout()
+        row.addWidget(self.track_btn)
+        row.addWidget(self.route_btn)
+        row.addStretch(1)
+        self.track_card.body.addWidget(self.route_text)
+        self.track_card.body.addLayout(row)
 
     def _row(self, title, body, button=None):
         """One row under the cards: caption, content, optional action."""
@@ -685,7 +703,8 @@ class RunTab(QWidget):
         return {"name": name, "app": s.get("app") or "",
                 "map": s.get("map") or "", "config": s.get("config"),
                 "sumo_gui": bool(s.get("sumo_gui", True)),
-                "ego": s.get("ego"), "ego_color": s.get("ego_color"), "plate": s.get("ego_plate")}
+                "ego": s.get("ego"), "ego_color": s.get("ego_color"), "plate": s.get("ego_plate"),
+                "ego_route": s.get("ego_route")}
 
     def _on_app_changed(self):
         """A new controller keeps the map when it lists it (or lists none) and the scenario
@@ -810,8 +829,13 @@ class RunTab(QWidget):
             **extra)
 
     def _extra_request(self):
-        """More RunRequest fields from the track card (the map PR adds the route)."""
-        return {}
+        """The custom route: passed when new, or when it differs from the saved setup's
+        (an empty value clears a saved one)."""
+        route, b = self.route_path, self.baseline
+        if b is None:
+            return {"ego_route": route}
+        return {"ego_route": route if route and route != b.get("ego_route") else
+                "" if not route and b.get("ego_route") else None}
 
     def _changed(self, *_):
         if self._loading:
@@ -890,10 +914,108 @@ class RunTab(QWidget):
         name = self.map_box.currentText().strip()
         return next((m for m in self.maps if m["name"] == name), None)
 
-    def _refresh_track(self, cfg):
-        """The track picture (the map PR draws the roads and the route here)."""
+    def _route(self):
+        """The custom route for this scenario, if it was drawn on the current map."""
+        if not self.route_path:
+            return None
+        try:
+            from . import routing
+            r = routing.EgoRoute.load(self.route_path)
+        except Exception:
+            return None
         m = self._map_info()
-        self.track_thumb.set_message((m or {}).get("place") or "")
+        return r if m and r.map == m["name"] else None
+
+    def _refresh_track(self, cfg):
+        from . import mapview
+        saved = core.route_choice(cfg) if cfg else None
+        b = self.baseline or {}
+        self.route_path = saved if saved else b.get("ego_route")
+        m = self._map_info()
+        app = self._app() or {}
+        route = self._route()
+        if self.route_path and route is None:
+            self.route_path = None
+        editable = bool(app.get("custom_route"))
+        if route is not None:
+            self.route_text.setText(f"Route: <b>your own</b> - {route.summary()}")
+        elif editable:
+            self.route_text.setText("Route: <b>the app's own</b> " + style.note("(dashed). Edit route draws your own.", self))
+        else:
+            self.route_text.setText("Route: <b>the app's own</b> " + style.note("(dashed). This app does not take a custom route.", self))
+        self.track_btn.setEnabled(bool(self.maps) and not self.runner.running)
+        self.route_btn.setEnabled(bool(m and m.get("net")) and editable and not self.runner.running)
+        self.route_btn.setToolTip("Draw the road the ego drives" if editable else
+                                  "This application drives its own route; it does not take a custom one")
+        if not m:
+            self.track_thumb.set_message("Pick a map")
+            return
+        if not mapview.has_files(m):
+            self.track_thumb.set_message(f"{m.get('title') or m['name']}\n{mapview.map_status(m)}"
+                                         "\n(Open map… can download its road files)")
+            return
+        data = self._mapdata.get(m["name"])
+        if data is None:
+            self.track_thumb.set_message("Loading the map …")
+            self._load_map(m)
+            return
+        if isinstance(data, Exception):
+            self.track_thumb.set_message(f"Could not read the map files: {data}")
+            return
+        key = (m["name"], app.get("id"))
+        if key not in self._thumbs:
+            try:
+                self._thumbs[key] = mapview.app_route_for(app, m)
+            except Exception:
+                self._thumbs[key] = None
+        self.track_thumb.set_map(data, route, self._thumbs[key])
+
+    def _load_map(self, m):
+        if m["name"] in self._map_loading:
+            return
+        self._map_loading.add(m["name"])
+        from . import mapview
+
+        def done(res, name=m["name"]):
+            self._map_loading.discard(name)
+            self._mapdata[name] = res
+            if self._map_info() and self._map_info()["name"] == name:
+                self._refresh_track(self._config())
+        self.win.run_async(lambda: mapview.map_data(m), done)
+
+    def _open_map(self, mode):
+        from . import mapview
+        m = self._map_info() or (self.maps[0] if self.maps else None)
+        if not m:
+            return
+        app = self._app() or {}
+        data = self._mapdata.get(m["name"])
+        res = (mapview.open_track if mode == "track" else mapview.edit_route)(
+            m, self._route(), parent=self, data=data if not isinstance(data, Exception) else None,
+            maps=self.maps, app_path=app.get("path"), route_editable=bool(app.get("custom_route")),
+            engine=self.win.engine, run_async=self.win.run_async, data_cache=self._mapdata)
+        if res.maps is not None:
+            self.maps = list(res.maps)
+            self._thumbs.clear()
+            self._fill_maps(app)
+        if not res.accepted:
+            if res.maps is not None:
+                self._changed()
+            return
+        if res.map_name and res.map_name != (m or {}).get("name"):
+            self.map_box.setEditText(res.map_name)     # the run follows the map picked in the window
+        current = self._route()
+        if res.route is None:
+            path = None
+        elif current is not None and res.route.to_dict() == current.to_dict():
+            path = self.route_path
+        else:
+            path = res.route.save()
+        cfg = self._config()
+        if cfg:
+            core.set_route_choice(cfg, path)
+        self.route_path = path
+        self._changed()
 
     def _plate_line(self):
         plate = self.car.get("plate") or {}
@@ -972,7 +1094,7 @@ class RunTab(QWidget):
     def _run_widgets(self):
         return [self.run_btn, self.setup_list, self.setup_box, self.app_box, self.map_box,
                 self.config_box, self.engine_box, self.app_args, self.sumo_gui,
-                self.sumo_only, self.fast, self.log_file, self.car_btn]
+                self.sumo_only, self.fast, self.log_file, self.car_btn, self.track_btn, self.route_btn]
 
     def _set_running(self, on):
         for w in self._run_widgets():
@@ -1172,6 +1294,11 @@ class MachineTab(QWidget):
         self.add_row("python", "Python", ["Python"], self._python_editor())
         self.add_row("sumo", "SUMO", ["SUMO"])
         self.add_row("maps", "Maps", ["Maps", "Digital-Twin-Library"])
+        from .library import LibraryPanel
+        self.library = LibraryPanel(run_async=self.win.run_async, engine=self.win.engine,
+                                    check_now=False, heading=False)
+        self.library.statusChanged.connect(self._library_status)
+        self.rows["maps"].set_editor(self.library, "Map library…")
         self.info = self.rows                   # filled once the machine has been read
 
         # The full Doctor report, folded away until asked for
@@ -1317,6 +1444,19 @@ class MachineTab(QWidget):
         h.addWidget(edit, 1)
         h.addWidget(btn)
         return row
+
+    def _library_status(self, st):
+        """The Maps row's library line, from the library panel's last check."""
+        st = st or {}
+        if st.get("can_list"):
+            text = style.note(f"Map library: {st.get('repo')} - signed in"
+                              + (f" as {st['account']}" if st.get("account") else "")
+                              + (f", {st['releases']} maps published" if st.get("releases") else ""), self)
+        else:
+            text = style.span("Map library not reachable - Map library… shows what is missing.",
+                              style.warn_color(self))
+        self.rows["maps"].problem.setText(text)
+        self.rows["maps"].problem.setVisible(True)
 
     def _show_report(self, on):
         self.report.setVisible(on)
@@ -1559,8 +1699,7 @@ class MainWindow(QMainWindow):
         self.run_tab.configChanged.connect(self.scenario_tab.show_path)
         self.machineChanged.connect(lambda: self.run_tab.reload(select=self.run_tab._current_setup()))
         # Coming back to the Run tab re-reads what the other tabs may have changed.
-        self.tabs.currentChanged.connect(
-            lambda i: self.run_tab.refresh() if self.tabs.widget(i) is self.run_tab else None)
+        self.tabs.currentChanged.connect(self._tab_shown)
 
         central = QWidget()
         lay = QVBoxLayout(central)
@@ -1573,6 +1712,13 @@ class MainWindow(QMainWindow):
 
     def run_async(self, fn, cb):
         self._async.run(fn, cb)
+
+    def _tab_shown(self, i):
+        w = self.tabs.widget(i)
+        if w is self.run_tab:
+            self.run_tab.refresh()           # re-read what the other tabs may have changed
+        elif w is self.machine_tab and self.machine_tab.library.status is None:
+            self.machine_tab.library.check()
 
     def set_busy(self, on):
         self.busy = on
