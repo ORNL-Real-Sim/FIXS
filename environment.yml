@@ -6,11 +6,7 @@ channel_priority: strict
 
 dependencies:
   - python=3.10
-  # Carla/carla_agents' global_route_planner imports networkx, so a controller
-  # that brings a CARLA agent (BasicAgent/BehaviorAgent) fails to import at all
-  # without it: mainVirCarla dies at startup and takes the stack down with it
-  # (#378). It was declared in requirements.txt (#305) - a file nothing installs,
-  # which is why an env built from this spec never got it.
+  # Carla/carla_agents' route planner; without it a CARLA-agent controller cannot import.
   - networkx
   - numpy
   - pandas
@@ -20,23 +16,21 @@ dependencies:
   - pytest
   - pyyaml
   - shapely
-  # standalone/run_synchronization/sumo_integration/sumo_simulation.py imports
-  # lxml.etree, and nothing else installs it, so it has to be declared here.
+  # standalone/run_synchronization/sumo_integration/sumo_simulation.py imports lxml.etree.
   - lxml
-  - vs2015_runtime
-  - vc14_runtime
+  # No vs2015_runtime / vc14_runtime: win-64 only, and python pulls them in on Windows.
   - pip
   - pip:
-      # The FIXS window (run_cosim --gui / FIXS.bat --gui, #78). From PyPI, not
-      # conda-forge's pyside6, which drags in the whole qt6-main (~300 MB):
-      # Essentials is the Widgets subset the window uses. An env built before this
-      # line gets it on its first --gui, which installs exactly this.
-      - PySide6-Essentials
-  # No carla, traci or sumolib here on purpose. The release zip strips *.whl from
-  # Carla/ (scripts/dispatch/8_create_zip.ps1), so a wheel path in this spec makes
-  # `conda env create -f environment.yml` fail on every machine that consumes a
-  # release - including carla_env_setup's own offer to create the env.
-  # carla_env_setup.ensure_carla() installs the client after the env exists, and
-  # picks the right one for the mode: the PyPI wheel (carla==0.9.15) for packaged
-  # and client, the source build's own wheel for a source build; the same module
-  # installs eclipse-sumo/traci/sumolib alongside it.
+    # The FIXS window (--gui). Essentials is the Widgets subset; conda-forge's pyside6 pulls all of qt6-main.
+    - PySide6-Essentials
+    # Carla/VirEnv/CarlaViews.py camera windows and recordings, CarlaHud.py.
+    - opencv-python
+    - pillow
+    # Carla/obs_recorder.py talks to OBS over its WebSocket.
+    - websocket-client
+    # Carla/prep_vehicle.py reads Collada vehicle models (Blender 5 has no Collada importer).
+    - pycollada
+    # Pinned to the SUMO version in dependencies.yaml, as pyproject.toml is.
+    - traci==1.22.0
+    - sumolib==1.22.0
+  # No carla: carla_env_setup.ensure_carla() installs the client matching the CARLA in use.

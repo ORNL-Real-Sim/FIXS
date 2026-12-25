@@ -7,6 +7,8 @@
 #include <cstring>
 
 #include "TrafficHelper.h"
+#include "TraciRelay.h"
+#include "TickTiming.h"
 #include "PlatformCompat.h"
 #ifdef _WIN32
 #include "DSProxyMode.h"
@@ -568,13 +570,18 @@ int main(int argc, char* argv[]) {
 	// ===========================================================================
 	printf("Reading Configuration file %s\n", configPath.c_str());
 	if (Config_c.getConfig(configPath) < 0) {
-		printf("Please check path and filename of the configuration yaml\n");
+		printf("Please check the configuration yaml (path, filename, and the error above)\n");
 		show_usage(argv[0]);
 		exit(-1);
 	}
 	else {
 		printf("Read configuration file success\n");
 	}
+
+	Sock_c.ListenLoopbackOnly = Config_c.ClientsAllLocal;
+	printf(Config_c.ClientsAllLocal
+		? "Listening on 127.0.0.1 only: every client address in the config is local.\n"
+		: "Listening on all interfaces: the config names a non-local client address.\n");
 
 	{
 		FILE* f = fopen(MasterLogName.c_str(), "a");
@@ -646,6 +653,22 @@ int main(int argc, char* argv[]) {
 		// Configure SUMO library path for runtime DLL loading
 		ConfigureSumoLibraryPath(Config_c);
 	}
+
+	if (Config_c.SumoSetup.EnableTraciRelay) {
+		if (ENABLE_VISSIM) {
+			printf("ERROR: SumoSetup.EnableTraciRelay needs SUMO; this run drives VISSIM.\n");
+			exit(-1);
+		}
+		if (!fixs::traciRelayAvailable()) {
+			printf("ERROR: SumoSetup.EnableTraciRelay needs a libtraci build; this one embeds libsumo.\n");
+			exit(-1);
+		}
+		Sock_c.TraciRelayHandler = [](const TraciRequest_t& req) {
+			return fixs::executeTraci(req.cmdID, req.varID, req.objID, req.payload);
+		};
+		printf("TraCI relay: enabled (clients may use 'import fixs.sumo.traci as traci')\n");
+	}
+
 	if (Config_c.SimulationSetup.EnableVerboseLog) {
 		ENABLE_VERBOSE = true;
 		printf("Verbose logging: Enabled\n");
@@ -1032,10 +1055,20 @@ int main(int argc, char* argv[]) {
 	// initConnection() accepted them before the loop (no warm-up, no CarMaker).
 	bool clientsAccepted = !ENABLE_VEH_SIMULATOR && !WARMUP_CONFIGURED;
 
+	// XilSetup.SpeedTo*: xil -- per virtual-environment ego, the bench's speed the bridge last returned
+	struct XilSpeed_t { float speed; float prevSpeed; bool hasPrev; };
+	unordered_map<string, XilSpeed_t> xilSpeed;
+	const bool XIL_SPEED = Config_c.XilSetup.SpeedToTraffic == "xil" || Config_c.XilSetup.SpeedToApplication == "xil";
+	double xilStep = 0;   // the traffic simulator's step, read once it is connected
+
+	fixs::TickTiming tickTiming;
+	tickTiming.report = Config_c.SimulationSetup.EnableTimingReport;
+
 	//while (simTime <= tSimuEnd && ii < nT) {
 	while (!g_shutdown.shutdownRequested) {
 
 		PERF_TIC("main_loop");
+		tickTiming.beginTick();
 
 		///****************************************************
 		// RUN one-step simulation
@@ -1068,11 +1101,16 @@ int main(int argc, char* argv[]) {
 			}
 		}
 		PERF_TOC("traffic_step");
+		tickTiming.lap(fixs::TickTiming::Step);
 #ifdef ENABLE_PERF_TIMING
 		// Log number of vehicles received from traffic simulator
 		PERF_LOG("t=%.2f vehicles_in_network=%d\n", simTime, (int)MsgServer_c.VehDataRecv_um.size());
 #endif
 
+		// print every 10 simulation seconds: an edge on the 10 s slot, not a
+		// tolerance test, which a drifting clock stops passing (#169)
+		static long long lastPrintSlot = -1;
+		const long long printSlot = (long long)(simTime / 10 + 1e-3);
 		if (ENABLE_VERBOSE) {
 			printf("\n===========New time step==============\n");
 			printf("===========SimTime %f==============\n", simTime);
@@ -1082,10 +1120,10 @@ int main(int argc, char* argv[]) {
 			fprintf(f, "\n===SimTime %f\n", simTime);
 			fclose(f);
 		}
-		// print every 10 simulation seconds
-		else if (abs(simTime / 10 - round(simTime / 10)) < 1e-5) {
+		else if (printSlot != lastPrintSlot) {
 			printf("===========SimTime %f==============\n", simTime);
 		}
+		lastPrintSlot = printSlot;
 
 		// ===================================================================
 		// 			Warm-up gate (#86)
@@ -1228,6 +1266,7 @@ int main(int argc, char* argv[]) {
 			g_shutdown.shutdownRequested = true;
 			break;
 		}
+		tickTiming.lap(fixs::TickTiming::ReadSim);
 
 		///****************************************************
 		// Traffic Layer =====>>>>> Clients (Controller, Vehicle Simulator, Models)
@@ -1263,6 +1302,9 @@ int main(int argc, char* argv[]) {
 					//MsgClient_c.VehDataSend_um[Sock_c.clientSock[iC]] = MsgServer_c.VehDataRecvAll_v;
 
 					int curPort = selfServerPortUserInput[iC];
+					const auto clientT0 = fixs::TickTiming::clock::now();
+					const long long relayCalls0 = Sock_c.RelayCalls;
+					const double relayMs0 = Sock_c.RelayMs;
 
 					MsgClient_c.VehDataSend_um[actualClientSock[iC]] = {};
 					MsgClient_c.TlsDataSend_um[actualClientSock[iC]] = {};
@@ -1275,6 +1317,18 @@ int main(int argc, char* argv[]) {
 					// (lowest-port) client, so single-client flows stay byte-identical.
 					unordered_map<string, VehFullData_t> pubSrc = MsgServer_c.VehDataRecv_um;
 					for (auto& bIt : MsgClient_c.VehDataRecv_um) pubSrc[bIt.first] = bIt.second;
+					// SpeedToApplication: xil -- applications get the bench's speed; the bridge keeps SUMO's
+					if (Config_c.XilSetup.SpeedToApplication == "xil" && curPort != Config_c.CarlaSetup.CarlaClientPort) {
+						if (xilStep <= 0) xilStep = SUMO_TRACI_NAMESPACE::Simulation::getDeltaT();
+						for (auto& xIt : xilSpeed) {
+							auto pIt = pubSrc.find(xIt.first);
+							if (pIt == pubSrc.end()) continue;
+							pIt->second.speed = xIt.second.speed;
+							// SUMO's acceleration: (v_k - v_k-1) / step
+							if (xIt.second.hasPrev)
+								pIt->second.acceleration = (float)(((double)xIt.second.speed - (double)xIt.second.prevSpeed) / xilStep);
+						}
+					}
 					for (auto it : pubSrc) {
 						if (ENABLE_VEH_SIMULATOR) {
 							// if id is ego, and is the first socket (XIL), send it 
@@ -1398,6 +1452,20 @@ int main(int argc, char* argv[]) {
 
 					// ---- #174 sequential: RECV this client's return, merge into B ----
 					// (last-writer-wins per id; feeds the NEXT client's overlaid publish).
+					// The bridge's ego records carry the bench's speed in speedDesired. Earlier
+					// clients' records for those egos are set aside so only the bridge's are read.
+					const bool fromBridge = XIL_SPEED && curPort == Config_c.CarlaSetup.CarlaClientPort;
+					unordered_map<string, VehFullData_t> setAside;
+					if (fromBridge) {
+						for (auto rIt = MsgClient_c.VehDataRecv_um.begin(); rIt != MsgClient_c.VehDataRecv_um.end();) {
+							if (Traffic_c.externalEgoOwnerOf(rIt->first) == TrafficHelper::ExternalEgoOwner::VirEnv) {
+								setAside.insert(*rIt);
+								rIt = MsgClient_c.VehDataRecv_um.erase(rIt);
+							}
+							else ++rIt;
+						}
+					}
+
 					int simStateRecvC; float simTimeRecvC;
 					if (Sock_c.recvData(actualClientSock[iC], &simStateRecvC, &simTimeRecvC, MsgClient_c) < 0) {
 						if (FIXS::Platform::socketErrorCode() != FIXS::Platform::kSocketErrInterrupted &&
@@ -1406,6 +1474,7 @@ int main(int argc, char* argv[]) {
 						g_shutdown.shutdownRequested = true;
 						break;
 					}
+					tickTiming.client(curPort, clientT0, Sock_c.RelayMs - relayMs0, Sock_c.RelayCalls - relayCalls0);
 					// drop client-returned ids SUMO doesn't know, EXCEPT Carla-owned ids
 					// (injected via the send path, so absent from SUMO until first inject).
 					if (!ENABLE_VEH_SIMULATOR) {
@@ -1419,6 +1488,20 @@ int main(int argc, char* argv[]) {
 							}
 						}
 						for (auto& r : idToRemove) MsgClient_c.VehDataRecv_um.erase(r);
+					}
+
+					if (fromBridge) {
+						for (auto& rIt : MsgClient_c.VehDataRecv_um) {
+							if (Traffic_c.externalEgoOwnerOf(rIt.first) != TrafficHelper::ExternalEgoOwner::VirEnv) continue;
+							VehFullData_t& r = rIt.second;
+							auto xIt = xilSpeed.find(rIt.first);
+							if (xIt == xilSpeed.end()) xilSpeed[rIt.first] = { r.speedDesired, 0.0f, false };
+							else xIt->second = { r.speedDesired, xIt->second.speed, true };
+							// SpeedToTraffic: xil -- SUMO's setSpeed reads speed
+							if (Config_c.XilSetup.SpeedToTraffic == "xil") r.speed = r.speedDesired;
+						}
+						// an ego the bridge did not return this tick keeps the earlier client's record
+						for (auto& kv : setAside) MsgClient_c.VehDataRecv_um.insert(kv);
 					}
 
 				}
@@ -1450,6 +1533,7 @@ int main(int argc, char* argv[]) {
 			break;
 		}
 
+		tickTiming.lap(fixs::TickTiming::Clients);
 		if (ENABLE_TIMING) {
 			StartingTime = std::chrono::steady_clock::now();
 		}
@@ -1499,6 +1583,7 @@ int main(int argc, char* argv[]) {
 			g_shutdown.shutdownRequested = true;
 			break;
 		}
+		tickTiming.lap(fixs::TickTiming::WriteSim);
 
 		///****************************************************
 		// go to next step
@@ -1509,10 +1594,12 @@ int main(int argc, char* argv[]) {
 
 		ii = ii + 1;
 
+		tickTiming.endTick(simTime);
 		PERF_TOC("main_loop");
 
 	}
 
+	tickTiming.finish();
 	PERF_SHUTDOWN();
 
 	// Perform graceful cleanup after main loop exits

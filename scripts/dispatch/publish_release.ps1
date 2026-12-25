@@ -7,6 +7,7 @@
 #   publish_release.ps1                               # rolling "latest" release
 #   publish_release.ps1 -Tag v0.9.0-alpha -Rolling    # rolling named prerelease
 #   publish_release.ps1 -Tag v0.8.0                   # fixed versioned release
+#   publish_release.ps1 -Tag v0.9.0-alpha -Rolling -Asset distixs-build-v0.9.0-alpha-linux-x86_64.zip
 #
 # CI does not hardcode any of these: it resolves the branch's channel with
 # release_channel.ps1 and passes -Tag/-Title from that.
@@ -25,7 +26,11 @@ param(
     # Release title. CI passes the one resolved by release_channel.ps1 so channel
     # naming lives in exactly one place; when omitted this falls back to the same
     # convention, for hand-run publishes.
-    [string]$Title
+    [string]$Title,
+    # More files for the SAME release, uploaded by the same `gh release create`.
+    # CI passes the Linux bundle here: publishing it from a separate job after the
+    # release was recreated left the release without it for minutes (#376).
+    [string[]]$Asset = @()
 )
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -40,6 +45,30 @@ if ($ZipFiles.Count -eq 0) {
 $ZipPath = $ZipFiles[0].FullName
 $ZipName = $ZipFiles[0].Name
 Write-Host "Publishing: $ZipName"
+foreach ($a in $Asset) {
+    if (-not (Test-Path -LiteralPath $a)) {
+        Write-Error "Asset not found: $a"
+        exit 1
+    }
+    Write-Host "  + $(Split-Path -Leaf $a)"
+}
+$assetNames = (@($ZipName) + @($Asset | ForEach-Object { Split-Path -Leaf $_ })) -join ', '
+
+# Checksum sidecar, in sha256sum's "<hex>  <name>" form, which update_fixs.ps1
+# and update_fixs.sh verify every download against (#204). Written as plain
+# ASCII: Windows PowerShell's Set-Content would prepend a BOM to the hex.
+# One per asset, the main zip and every -Asset alike.
+$ShaPaths = @()
+$shaNotes = @()
+foreach ($f in @($ZipPath) + @($Asset | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })) {
+    $name = Split-Path -Leaf $f
+    $sha = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+    [System.IO.File]::WriteAllText("$f.sha256", "$sha  $name`n", [System.Text.Encoding]::ASCII)
+    $ShaPaths += "$f.sha256"
+    $shaNotes += "- SHA-256 ${name}: $sha"
+    Write-Host "SHA-256 ${name}: $sha"
+}
+$shaNotes = $shaNotes -join "`n"
 
 # Check gh CLI is available
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -55,7 +84,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Get commit info for release notes
-$commit = git rev-parse --short HEAD 2>$null
+$commit = git rev-parse HEAD 2>$null
 $branch = git rev-parse --abbrev-ref HEAD 2>$null
 $msg = git log -1 --pretty=%s 2>$null
 $date = Get-Date -Format 'yyyy-MM-dd HH:mm'
@@ -65,8 +94,9 @@ FIXS Build - $date
 
 - Branch: $branch
 - Commit: $commit ($msg)
-- Zip: $ZipName
+- Zip: $assetNames
 - Front door: FIXS.bat / FIXS.sh (download either to integrate a new repo)
+$shaNotes
 "@
 
 # The front door ships as a LOOSE asset alongside the zip, so integrating a new
@@ -103,7 +133,7 @@ if ($Rolling -or $Tag -eq 'latest') {
     if (-not $Title) {
         $Title = if ($Tag -eq 'latest') { 'Latest Dev Build' } else { "Rolling build: $Tag" }
     }
-    gh release create $Tag $ZipPath @FrontDoor @targetArgs `
+    gh release create $Tag $ZipPath @Asset @FrontDoor @ShaPaths @targetArgs `
         --prerelease `
         --title $Title `
         --notes $notes
@@ -119,7 +149,7 @@ if ($Rolling -or $Tag -eq 'latest') {
     }
 
     if (-not $Title) { $Title = "FIXS $Tag" }
-    gh release create $Tag $ZipPath @FrontDoor @targetArgs `
+    gh release create $Tag $ZipPath @Asset @FrontDoor @ShaPaths @targetArgs `
         --title $Title `
         --notes $notes
 }

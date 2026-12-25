@@ -1,0 +1,25 @@
+# As config.yaml, with background traffic and every vehicle within 150 m of the ego.
+# A radius subscription has no fixed vehicle count, so the block needs "Max vehicles" set.
+SimulationSetup:
+    EnableRealSim: true
+    EnableVerboseLog: false
+    SelectedTrafficSimulator: 'SUMO'
+    TrafficSimulatorIP: "127.0.0.1"
+    TrafficSimulatorPort: 1337
+    VehicleMessageField: [id, type, vehicleClass, speed, acceleration, positionX, positionY, heading, linkId, laneId, speedDesired, accelerationDesired]
+    EnableExternalDynamics: true
+
+SumoSetup:
+    EnableAutoLaunch: false
+
+ApplicationSetup:
+    EnableApplicationLayer: false
+    VehicleSubscription:
+
+XilSetup:
+    EnableXil: true
+    VehicleSubscription:
+    -   type: ego
+        attribute: {id: ['ego'], radius: [150]}
+        ip: ['127.0.0.1']
+        port: [2555]

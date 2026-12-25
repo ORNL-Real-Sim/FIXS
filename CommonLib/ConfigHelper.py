@@ -21,6 +21,34 @@ s_mapTypeValues = {
     "detector": TypeNamesEnum.detector
 }
 
+#: ViewSetup.Views: the view types each simulator offers.
+VIEW_TYPES = {
+    "carla": ("spectator", "bev", "chase", "driver"),
+    "sumo": ("follow", "fixed"),
+}
+#: ViewSetup.Views[].Overlay: the HUD elements a carla camera view can draw.
+VIEW_OVERLAY = ("signal", "speed", "pedals", "advisory")
+#: PlotSetup.Plots[].Panels: series the bridge measures itself, besides the ego's message fields.
+PLOT_MEASURED = ("steerAngle", "throttle", "brake")
+#: PlotSetup.Plots[].Panels: prefix of a series an in-process controller supplies with fixs.plot.put().
+PLOT_APP_PREFIX = "app."
+
+
+def parseEgoColor(value):
+    """CarlaSetup.EgoColor as CARLA's "R,G,B" attribute string; "" when unset."""
+    if value is None or value == "":
+        return ""
+    parts = value if isinstance(value, (list, tuple)) else str(value).replace(" ", "").split(",")
+    try:
+        rgb = [int(p) for p in parts]
+    except (TypeError, ValueError):
+        rgb = []
+    if len(rgb) != 3 or not all(0 <= c <= 255 for c in rgb) or any(isinstance(p, bool) for p in parts):
+        raise SystemExit("ERROR: CarlaSetup.EgoColor must be \"R,G,B\" or [R, G, B] with integers "
+                         "0..255, got %r" % (value,))
+    return ",".join(str(c) for c in rgb)
+
+
 class ConfigHelper:
     def __init__(self):
         # Initialize the s_mapTypeValues
@@ -33,6 +61,8 @@ class ConfigHelper:
         self.Sumo_setup = defaultdict(lambda: None)
         self.Carla_setup = defaultdict(lambda: None)
         self.DataLog_setup = defaultdict(lambda: None)
+        self.View_setup = defaultdict(lambda: None)
+        self.Plot_setup = defaultdict(lambda: None)
         # The document as written, before defaults were applied. Every section
         # above is a defaultdict filled in with fallbacks, so it cannot answer
         # "did the author actually say this?" -- and for some keys that is the
@@ -51,6 +81,7 @@ class ConfigHelper:
         simulation_node = config.get("SimulationSetup", {})
         self.simulation_setup["EnableRealSim"] = self.parserFlag(simulation_node, "EnableRealSim", True)
         self.simulation_setup["EnableVerboseLog"] = self.parserFlag(simulation_node, "EnableVerboseLog", False)
+        self.simulation_setup["EnableTimingReport"] = self.parserFlag(simulation_node, "EnableTimingReport", False)
         self.simulation_setup["SimulationEndTime"] = self.parserDouble(simulation_node, "SimulationEndTime", 90000)
         self.simulation_setup["EnableExternalDynamics"] = self.parserFlag(simulation_node, "EnableExternalDynamics", False)
         self.simulation_setup["SelectedTrafficSimulator"] = self.parserString(simulation_node, "SelectedTrafficSimulator", "SUMO")
@@ -65,12 +96,12 @@ class ConfigHelper:
         sumo_node = config.get("SumoSetup", {})
         self.Sumo_setup["SpeedMode"] = sumo_node.get("SpeedMode", 0)
 
-        # SUMO's lane-change mode for the vehicles FIXS drives. -1 leaves SUMO's
-        # own default (597) alone; 512 is strategic changes only -- the vehicle
-        # still reaches the lane its next turn needs but never changes lane by
-        # choice. Applied by the TrafficLayer, which is the process that owns
-        # SUMO; see TrafficHelper.cpp beside setSpeedMode.
+        # -1 leaves SUMO's default; 512 = strategic lane changes only. Applied by TrafficLayer.
         self.Sumo_setup["LaneChangeMode"] = sumo_node.get("LaneChangeMode", -1)
+        # Apply the configured modes to the ego on network entry even if no client commands it.
+        self.Sumo_setup["EgoModesOnEntry"] = self.parserFlag(sumo_node, "EgoModesOnEntry", False)
+        # Lets a client run TraCI commands on TrafficLayer's connection; parity with ConfigHelper.cpp.
+        self.Sumo_setup["EnableTraciRelay"] = self.parserFlag(sumo_node, "EnableTraciRelay", False)
         # Consumed by run_cosim.py (not the C++ engine): whether it launches SUMO
         # itself, or waits for the user to start it. Parity with SumoSetup.AutoStart
         # in ConfigHelper.cpp. Default true.
@@ -80,6 +111,10 @@ class ConfigHelper:
         # it to SUMO as --num-clients; without it parsed here the key was read back
         # as None on the python side, so the yaml value silently stayed 1.
         self.Sumo_setup["NumClients"] = self.parserInteger(sumo_node, "NumClients", 1)
+        # sumo-gui follows a vehicle; parity with SumoSetup.EnableGuiFollow in ConfigHelper.cpp.
+        self.Sumo_setup["EnableGuiFollow"] = self.parserFlag(sumo_node, "EnableGuiFollow", False)
+        self.Sumo_setup["GuiCenteredViewId"] = sumo_node.get("GuiCenteredViewId", "ego")
+        self.Sumo_setup["GuiZoom"] = self.parserDouble(sumo_node, "GuiZoom", 600.0)
         # Application Setup
         app_node = config.get("ApplicationSetup", {})
         self.application_setup["EnableApplicationLayer"] = self.parserFlag(app_node, "EnableApplicationLayer", False)
@@ -89,26 +124,28 @@ class ConfigHelper:
         xil_node = config.get("XilSetup", {})
         self.Xil_setup["EnableXil"] = self.parserFlag(xil_node, "EnableXil", False)
         self.Xil_setup["VehicleSubscription"] = self.parseVehicleSubscription(xil_node, "VehicleSubscription", [])
-        # How the XIL plant is reached. 'inprocess' simulates it here (no
-        # hardware, and the same code path as a cell), 'udp' and 'tcp' put it on
-        # the wire at the VehicleSubscription's ip and port.
+        # 'inprocess': FIXS's simulated dyno. 'udp': the application talks to its
+        # own rig at the VehicleSubscription's ip. 'tcp': reserved, not built yet.
         self.Xil_setup["Transport"] = self.parserString(xil_node, "Transport", "inprocess").strip().lower()
         if self.Xil_setup["Transport"] not in ("inprocess", "udp", "tcp"):
             raise SystemExit(
                 "ERROR: XilSetup.Transport must be one of inprocess|udp|tcp, got '%s'"
                 % self.Xil_setup["Transport"])
-        # The bench itself: what vehicle is on it, and what the dyno does. Both
-        # are passed to CommonLib.xil by name, so the yaml names the parameter
-        # rather than restating a list that would then have to be kept in step.
-        # An unknown one is refused there, not ignored.
-        self.Xil_setup["Vehicle"] = dict(xil_node.get("Vehicle") or {})
-        self.Xil_setup["Dyno"] = dict(xil_node.get("Dyno") or {})
-        # The ROBOT DRIVER on the bench. Its own block because it is not the
-        # vehicle and not the dyno: on a real cell it is the one of the three
-        # that is yours to set. Capping its pedal is how a bench is held to an
-        # acceleration envelope without pretending the vehicle has less torque
-        # than it has (#24).
-        self.Xil_setup["Driver"] = dict(xil_node.get("Driver") or {})
+        self.Xil_setup["Rig"] = self.parseRigLimits(xil_node.get("Rig"))
+        # The ego speed SUMO is given (virenv | xil) and applications receive (traffic | xil).
+        for key, allowed in (("SpeedToTraffic", ("virenv", "xil")), ("SpeedToApplication", ("traffic", "xil"))):
+            value = self.parserString(xil_node, key, allowed[0]).strip().lower()
+            if value not in allowed:
+                raise SystemExit("ERROR: XilSetup.%s must be one of %s, got '%s'" % (key, "|".join(allowed), value))
+            self.Xil_setup[key] = value
+
+        # CarMaker Setup: MaxVehiclesSent only, parity with ConfigHelper.cpp (-1 = no cap).
+        cm_node = config.get("CarMakerSetup", {}) or {}
+        self.CarMaker_setup["MaxVehiclesSent"] = self.parserInteger(cm_node, "MaxVehiclesSent", 100)
+        if self.CarMaker_setup["MaxVehiclesSent"] == 0 or self.CarMaker_setup["MaxVehiclesSent"] < -1:
+            raise SystemExit(
+                "ERROR: CarMakerSetup.MaxVehiclesSent must be -1 (no cap) or a positive count, got %d"
+                % self.CarMaker_setup["MaxVehiclesSent"])
 
         # Carla Setup
         carla_node = config.get("CarlaSetup", {})
@@ -173,6 +210,12 @@ class ConfigHelper:
         # #325: the user controller, as a path relative to where the run was
         # launched.
         self.Carla_setup["EgoBlueprint"] = self.parserString(carla_node, "EgoBlueprint", "vehicle.tesla.model3")
+        # #470: only a yaml that names EgoBlueprint gives a mirrored (Dynamics: traffic) ego that model.
+        self.Carla_setup["EgoBlueprintSet"] = bool(carla_node.get("EgoBlueprint"))
+        # #470: "R,G,B" for the blueprint's `color` attribute; "" leaves CARLA's pick.
+        self.Carla_setup["EgoColor"] = parseEgoColor(carla_node.get("EgoColor"))
+        # #470: a library vehicle's vehicle.yaml; "" = the one import_vehicle.py installed for EgoBlueprint.
+        self.Carla_setup["EgoVehicleManifest"] = str(self.parserString(carla_node, "EgoVehicleManifest", "") or "")
         self.Carla_setup["EgoSpawnPose"] = [float(v) for v in (carla_node.get("EgoSpawnPose") or [])]
         self.Carla_setup["EgoRoutePoints"] = [(float(pt[0]), float(pt[1]))
                                               for pt in (carla_node.get("EgoRoutePoints") or [])]
@@ -216,6 +259,16 @@ class ConfigHelper:
             raise SystemExit(
                 "ERROR: EgoSetup.Dynamics must be one of traffic|virenv|xil, got '%s'" % dyn)
         self.Ego_setup["Dynamics"] = dyn
+        # The bench's speed arrives in the speedDesired of a virtual environment's ego record.
+        if "xil" in (self.Xil_setup["SpeedToTraffic"], self.Xil_setup["SpeedToApplication"]) and (
+                not self.Xil_setup["EnableXil"] or dyn != "virenv"
+                or self.simulation_setup["EnableExternalDynamics"]
+                or self.simulation_setup["SelectedTrafficSimulator"] != "SUMO"
+                or not self.Carla_setup.get("EnablePythonBackend", True)):
+            raise SystemExit(
+                "ERROR: XilSetup.SpeedToTraffic/SpeedToApplication: xil needs XilSetup.EnableXil: true,\n"
+                "       EgoSetup.Dynamics: virenv, SimulationSetup.EnableExternalDynamics: false,\n"
+                "       SelectedTrafficSimulator: SUMO and CarlaSetup.EnablePythonBackend: true.")
         # A dynamometer in the controller's loop is not a plant that owns the
         # ego: whoever integrates the ego still owns position, heading and
         # everything lateral, and the bench supplies one longitudinal number the
@@ -282,6 +335,174 @@ class ConfigHelper:
         self.DataLog_setup["DataLogWho"] = self.parserStringVector(datalog_node, "DataLogWho", [])
         self.DataLog_setup["DataLogFields"] = self.parserStringVector(datalog_node, "DataLogFields", [])
 
+        # ViewSetup -- parity with the ViewSetup section in ConfigHelper.cpp.
+        self.View_setup["Views"] = self._parseViews(config.get("ViewSetup", {}) or {})
+
+        # PlotSetup -- live plot windows drawn by the Python bridge; the C++ parse has no use for it.
+        self.Plot_setup["Plots"] = self._parsePlots(config.get("PlotSetup", {}) or {})
+
+    def _parsePlots(self, node):
+        """PlotSetup.Plots: windows of stacked time panels; each panel is [command, actual, ...]
+        or {Series: [command, actual, ...], Title, Unit, Labels}."""
+        declared = node.get("Plots") or []
+        if not isinstance(declared, list):
+            raise SystemExit("ERROR: PlotSetup.Plots must be a list of plots")
+        fields = set(self.simulation_setup["VehicleMessageField"] or [])
+        plots = []
+        for i, p in enumerate(declared):
+            where = "PlotSetup.Plots[%d]" % i
+            if not isinstance(p, dict):
+                raise SystemExit("ERROR: %s must be a mapping" % where)
+            panels = [self._parsePlotPanel(where, x) for x in (p.get("Panels") or [])]
+            if not panels:
+                raise SystemExit("ERROR: %s.Panels must be a non-empty list of panels" % where)
+            for name in (n for panel in panels for n in panel["Series"]):
+                if not (name in fields or name in PLOT_MEASURED or name.startswith(PLOT_APP_PREFIX)):
+                    raise SystemExit("ERROR: %s: series '%s' is not in VehicleMessageField, not one of %s, "
+                                     "and not %s<name>" % (where, name, "|".join(PLOT_MEASURED), PLOT_APP_PREFIX))
+            size = p.get("Size", [760, 480])
+            if not (isinstance(size, list) and len(size) == 2 and min(int(x) for x in size) > 0):
+                raise SystemExit("ERROR: %s.Size must be two positive pixel counts" % where)
+            plots.append({
+                "Name": str(p.get("Name", "plot%d" % i)),
+                "Target": str(p.get("Target", "ego")),
+                "Enable": self.parserFlag(p, "Enable", True),
+                "Size": [int(x) for x in size],
+                "Window": float(p.get("Window", 60.0)),
+                "Panels": panels,
+            })
+        names = [p["Name"] for p in plots]
+        if len(set(names)) != len(names):
+            raise SystemExit("ERROR: PlotSetup.Plots: give each plot its own Name")
+        return [p for p in plots if p["Enable"]]
+
+    @staticmethod
+    def _parsePlotPanel(where, x):
+        """One panel as {Series, Title, Unit, Labels}; '' and [] mean derived from the series."""
+        if isinstance(x, list):
+            x = {"Series": x}
+        series = x.get("Series") if isinstance(x, dict) else None
+        if not (isinstance(series, list) and series):
+            raise SystemExit("ERROR: %s.Panels: a panel is a non-empty series list, or a mapping with one "
+                             "in Series" % where)
+        labels = [str(n) for n in x.get("Labels") or []]
+        if labels and len(labels) != len(series):
+            raise SystemExit("ERROR: %s.Panels: Labels needs one label per series" % where)
+        return {"Series": [str(n) for n in series], "Title": str(x.get("Title") or ""),
+                "Unit": str(x.get("Unit") or ""), "Labels": labels}
+
+    def _parseViews(self, view_node):
+        declared = view_node.get("Views") or []
+        if not isinstance(declared, list):
+            raise SystemExit("ERROR: ViewSetup.Views must be a list of views")
+        views = [self._parseView(i, v) for i, v in enumerate(declared)]
+
+        spectators = [v for v in views if v["Simulator"] == "carla" and v["Type"] == "spectator"]
+        if len(spectators) > 1:
+            raise SystemExit("ERROR: ViewSetup.Views: only one carla 'spectator' view (the CARLA window) is allowed")
+        implied = []
+        if not spectators:
+            implied.append(self._viewDefaults("spectator", "carla", "spectator", {
+                "Target": self.Carla_setup["CenteredViewId"],
+                "Enable": self.Carla_setup["EnableSpectatorFollow"],
+                "Height": self.Carla_setup["SpectatorHeight"],
+                "AlignYaw": self.Carla_setup["SpectatorAlignYaw"]}, True))
+        if not any(v["Simulator"] == "sumo" for v in views):
+            implied.append(self._viewDefaults("sumo-gui", "sumo", "follow", {
+                "Target": self.Sumo_setup["GuiCenteredViewId"],
+                "Enable": self.Sumo_setup["EnableGuiFollow"],
+                "Zoom": self.Sumo_setup["GuiZoom"]}, True))
+        views = implied + views
+
+        names = [v["Name"] for v in views]
+        dup = sorted({n for n in names if names.count(n) > 1})
+        if dup:
+            raise SystemExit("ERROR: ViewSetup.Views: duplicate Name '%s'; give each view its own Name" % dup[0])
+
+        # The legacy keys always describe the CARLA window and sumo-gui's first view.
+        spec = next(v for v in views if v["Simulator"] == "carla" and v["Type"] == "spectator")
+        self.Carla_setup["EnableSpectatorFollow"] = spec["Enable"]
+        self.Carla_setup["CenteredViewId"] = spec["Target"]
+        self.Carla_setup["SpectatorHeight"] = spec["Height"]
+        self.Carla_setup["SpectatorAlignYaw"] = spec["AlignYaw"]
+        main = next(v for v in views if v["Simulator"] == "sumo")
+        self.Sumo_setup["EnableGuiFollow"] = main["Enable"] and main["Type"] == "follow"
+        self.Sumo_setup["GuiCenteredViewId"] = main["Target"]
+        self.Sumo_setup["GuiZoom"] = main["Zoom"]
+        return views
+
+    def _parseView(self, index, node):
+        if not isinstance(node, dict):
+            raise SystemExit("ERROR: ViewSetup.Views[%d] must be a mapping" % index)
+        sim = str(node.get("Simulator", "carla")).strip().lower()
+        types = VIEW_TYPES.get(sim)
+        if types is None:
+            raise SystemExit("ERROR: ViewSetup.Views[%d].Simulator must be carla|sumo, got '%s'" % (index, sim))
+        vtype = str(node.get("Type", types[0] if sim == "sumo" else "chase")).strip().lower()
+        if vtype not in types:
+            raise SystemExit("ERROR: ViewSetup.Views[%d].Type for %s must be one of %s, got '%s'"
+                             % (index, sim, "|".join(types), vtype))
+        name = str(node.get("Name", vtype))
+        return self._viewDefaults(name, sim, vtype, node, False)
+
+    def _viewDefaults(self, name, sim, vtype, node, implied):
+        where = "ViewSetup view '%s'" % name
+
+        def floats(key, n, default):
+            val = node.get(key)
+            if val is None:
+                return list(default)
+            if not isinstance(val, (list, tuple)) or len(val) != n:
+                raise SystemExit("ERROR: %s: %s must be a list of %d numbers" % (where, key, n))
+            return [float(x) for x in val]
+
+        height = float(node.get("Height", 50.0))
+        mountOffset, mountPitch = {
+            "chase": ([-6.5, 0.0, 2.8], -12.0),
+            "driver": ([0.5, 0.0, 1.5], -5.0),
+        }.get(vtype, ([0.0, 0.0, height], -90.0))
+        size = [int(x) for x in floats("Size", 2, [960, 540])]
+        if min(size) <= 0:
+            raise SystemExit("ERROR: %s: Size must be two positive pixel counts" % where)
+        view = {
+            "Name": name,
+            "Simulator": sim,
+            "Type": vtype,
+            "Target": str(node.get("Target", "ego")),
+            "Enable": self.parserFlag(node, "Enable", True),
+            "Implied": implied,
+            "Size": size,
+            "Fov": float(node.get("Fov", 90.0)),
+            "SensorTick": float(node.get("SensorTick", 0.0)),
+            "Offset": floats("Offset", 3, mountOffset),
+            "Pitch": float(node.get("Pitch", mountPitch)),
+            "Height": height,
+            "AlignYaw": self.parserFlag(node, "AlignYaw", vtype == "bev"),
+            "Zoom": float(node.get("Zoom", 600.0)),
+            "Boundary": floats("Boundary", 4, []),
+            "Display": self.parserFlag(node, "Display", True),
+            "Record": str(node.get("Record", "") or ""),
+        }
+        overlay = node.get("Overlay") or []
+        overlay = [str(x).strip().lower() for x in (overlay if isinstance(overlay, list) else [overlay])]
+        bad = [x for x in overlay if x not in VIEW_OVERLAY]
+        if bad:
+            raise SystemExit("ERROR: %s: Overlay elements must be among %s, got '%s'"
+                             % (where, "|".join(VIEW_OVERLAY), bad[0]))
+        units = str(node.get("OverlayUnits", "mph")).strip().lower()
+        if units not in ("mph", "kmh"):
+            raise SystemExit("ERROR: %s: OverlayUnits must be mph|kmh, got '%s'" % (where, units))
+        view["Overlay"] = overlay
+        view["OverlayUnits"] = units
+        view["OverlaySpeedMax"] = float(node.get("OverlaySpeedMax", 40.0 if units == "mph" else 60.0))
+        if view["OverlaySpeedMax"] <= 0:
+            raise SystemExit("ERROR: %s: OverlaySpeedMax must be positive" % where)
+        if vtype == "fixed" and not view["Boundary"]:
+            raise SystemExit("ERROR: %s: Type fixed needs Boundary: [xmin, ymin, xmax, ymax]" % where)
+        if view["Record"] and os.path.splitext(view["Record"])[1].lower() not in (".mp4", ".avi"):
+            raise SystemExit("ERROR: %s: Record must be a .mp4 or .avi path" % where)
+        return view
+
     def resetConfig(self):
         # Clear all config settings
         self.simulation_setup.clear()
@@ -292,6 +513,8 @@ class ConfigHelper:
         self.Sumo_setup.clear()
         self.Carla_setup.clear()
         self.DataLog_setup.clear()
+        self.View_setup.clear()
+        self.Plot_setup.clear()
 
     def parserFlag(self, node, name, default=False):
         return node.get(name, default) in ['true', True]
@@ -308,6 +531,34 @@ class ConfigHelper:
     def parserStringVector(self, node, name, default):
         return node.get(name, default)
 
+
+    RIG_LIMITS = ("StartTimeout", "StopTimeout", "StepTimeout", "MaxMisses", "EmergencyCode")
+
+    def parseRigLimits(self, node):
+        """XilSetup.Rig: only the limits written, checked; UdpRig holds the defaults."""
+        if node is None:
+            return {}
+        if not isinstance(node, dict):
+            raise SystemExit("ERROR: XilSetup.Rig must be a mapping of %s" % ", ".join(self.RIG_LIMITS))
+        unknown = sorted(set(node) - set(self.RIG_LIMITS))
+        if unknown:
+            raise SystemExit("ERROR: XilSetup.Rig has no %s; it takes %s"
+                             % (", ".join(unknown), ", ".join(self.RIG_LIMITS)))
+        limits = {}
+        for key, value in node.items():
+            if key == "EmergencyCode":
+                if not isinstance(value, bool):
+                    raise SystemExit("ERROR: XilSetup.Rig.EmergencyCode must be true or false, got %r" % (value,))
+                limits[key] = value
+                continue
+            try:
+                value = int(value) if key == "MaxMisses" else float(value)
+            except (TypeError, ValueError):
+                raise SystemExit("ERROR: XilSetup.Rig.%s must be a number, got %r" % (key, value))
+            if value < 0:
+                raise SystemExit("ERROR: XilSetup.Rig.%s must be >= 0 (0 = no limit), got %r" % (key, value))
+            limits[key] = value
+        return limits
 
     def parseVehicleSubscription(self, node, name, default=[]):
         # Process each subscription in the list

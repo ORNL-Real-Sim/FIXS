@@ -29,17 +29,19 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
 
 from CommonLib.ConfigHelper import ConfigHelper                          # noqa: E402
 from CommonLib.VehDataMsgDefs import VehData                             # noqa: E402
-from CommonLib.VirEnv.DataLogger import DataLogger                       # noqa: E402
+from CommonLib.VirEnv.DataLogger import DataLogger, perRunPath           # noqa: E402
 from CommonLib.VirEnv.EgoDriver import EgoDriver                         # noqa: E402
 from CommonLib.VirEnv.FixsProtocol import kFeedPeriodS, onFeedBoundary   # noqa: E402
 from CommonLib.VirEnv.EgoControllerHost import (                        # noqa: E402
     loadController, runController)
 from CommonLib.VirEnv.IVirEnvBackend import EgoState, Pose, kNoHandle    # noqa: E402
+from CommonLib.VirEnv.PlotView import PlotWindows                        # noqa: E402
 from CommonLib.VirEnv.VirEnvCore import VirEnvCore                       # noqa: E402
 
 if __package__:
     from .BridgeHelper import BridgeHelper
     from .CarlaBackend import CarlaBackend
+    from .CarlaViews import CarlaViews, ROLE_PREFIX
 else:
     # Run as a plain script (python Carla/VirEnv/mainVirCarla.py). Put the PARENT
     # of this package on sys.path and import through the package, rather than
@@ -48,6 +50,7 @@ else:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from VirEnv.BridgeHelper import BridgeHelper
     from VirEnv.CarlaBackend import CarlaBackend
+    from VirEnv.CarlaViews import CarlaViews, ROLE_PREFIX
 
 #: Must match the EgoDriver client's DriveCommand steer scaling.
 kMaxSteerRad = 0.7
@@ -114,11 +117,14 @@ def clearStaleActors(world, verbose):
     so ``get_actors()`` would miss the zombies without the tick this does first.
     """
     world.tick()
-    stale = list(world.get_actors().filter('vehicle.*'))
+    actors = world.get_actors()
+    stale = list(actors.filter('vehicle.*'))
+    stale += [a for a in actors.filter('sensor.camera.rgb')
+              if a.attributes.get('role_name', '').startswith(ROLE_PREFIX)]
     for a in stale:
         a.destroy()
     if stale:
-        print('Cleared %d stale vehicle actor(s) from a prior run.' % len(stale))
+        print('Cleared %d stale vehicle/view actor(s) from a prior run.' % len(stale))
 
 
 def applySyncSettings(world, carlaStep, verbose):
@@ -147,6 +153,19 @@ def _spectatorTransform(tf, height, alignYaw):
     return carla.Transform(loc, carla.Rotation(-90.0, yaw, 0.0))
 
 
+def resolveEgoPhysics(blueprintId, manifestPath=''):
+    """The manifest physics plan of a library ego blueprint (#470), or None for a stock one."""
+    from Carla.vehicles.manifest import ManifestError, for_blueprint, physics_plan
+    try:
+        m, path = for_blueprint(blueprintId, manifestPath)
+    except ManifestError as exc:
+        raise SystemExit('ERROR: %s' % exc)
+    if m is None:
+        return None
+    print('Ego %s: physics from %s' % (blueprintId, path))
+    return physics_plan(m)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog='mainVirCarla',
@@ -156,6 +175,9 @@ def main(argv=None):
     ap.add_argument('-t', '--tls', dest='tlsPath', default='',
                     help='traffic-light table csv (junctionId,linkId,x,y,z,heading)')
     args = ap.parse_args(argv)
+    # Redirected to a file, stdout is block-buffered and run_cosim's terminate() would discard the tail.
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(line_buffering=True)
 
     config = ConfigHelper()
     config.getConfig(args.configPath)
@@ -167,6 +189,10 @@ def main(argv=None):
     os.environ['FIXS_CONFIG_YAML'] = os.path.abspath(args.configPath)
     cs = config.Carla_setup
     egoCfg = config.Ego_setup          # the ego, once (FIXS#305)
+    # XilSetup.SpeedTo*: xil -- the ego's speedDesired carries the bench's speed to TrafficLayer
+    xilSpeedWanted = 'xil' in (config.Xil_setup['SpeedToTraffic'], config.Xil_setup['SpeedToApplication'])
+    if xilSpeedWanted:
+        from CommonLib.fixs import _driver as _fixsDriver
     verbose = cs['EnableVerboseLog']
 
     feed, carlaStep, poseRefresh = resolveCadence(cs)
@@ -207,6 +233,8 @@ def main(argv=None):
     deferEgoSpawn = virEnvOwnsEgo and len(cs['EgoSpawnPose']) < 4
 
     interestedIds = set(cs['InterestedIds'] or [])
+    egoPhysics = (resolveEgoPhysics(cs['EgoBlueprint'], cs['EgoVehicleManifest'])
+                  if virEnvOwnsEgo else None)
 
     client = carla.Client(cs['CarlaServerIP'], cs['CarlaServerPort'])
     client.set_timeout(10.0)
@@ -231,6 +259,9 @@ def main(argv=None):
     # EgoMode >= 1: Carla OWNS the ego -- the core must never spawn or teleport the
     # traffic simulator's echo of it, which is the injected shadow of this actor.
     core.egoId_ = egoId if virEnvOwnsEgo else ''
+    if not virEnvOwnsEgo:
+        backend.setMirroredEgo(egoId, cs['EgoBlueprint'] if cs['EgoBlueprintSet'] else '',
+                               cs['EgoColor'])
     core.egoType_ = ''
     core.trafficLayerIP_ = cs['CarlaClientIP']
     core.vehDataPort_ = cs['CarlaClientPort']
@@ -283,7 +314,64 @@ def main(argv=None):
                   "as ego.speedDesired and the traffic simulator integrates it. "
                   "No physics ego is spawned.")
     lastAdvisory = cs['EgoTargetSpeed']
-    cellSpeed = None          # what the cell last commanded (cellOnTraffic only)
+    views = CarlaViews(world, config.View_setup['Views'], carlaStep)
+    plots = PlotWindows(config.Plot_setup['Plots'] or [])
+    for v in config.View_setup['Views']:
+        if v['Simulator'] == 'carla' and v['Type'] == 'spectator' and not v['Implied']:
+            print("ViewSetup '%s': the CARLA window follows '%s' (%s)" % (
+                v['Name'], v['Target'], 'BEV %g m' % v['Height'] if v['Enable'] else 'off'))
+
+    def _viewActor(target):
+        if virEnvOwnsEgo and target == egoId:
+            return backend.egoActor()
+        h = core.mappedVehicles().get(target)
+        return None if h is None else backend.actorOf(h)
+
+    def _plotSample(target):
+        """PlotSetup values for ``target``: its record (with the controller's command for the ego),
+        what PhysX applied to a physics ego, and the controller's fixs.plot values."""
+        from CommonLib import fixs as _fixs
+        out = {}
+        try:
+            rec = _fixs.vehicle.get(target)
+        except Exception:
+            rec = core.Msg_c.VehDataRecv_um.get(target)
+        if rec is not None:
+            for name in config.simulation_setup['VehicleMessageField'] or []:
+                v = getattr(rec, name, None)
+                if isinstance(v, (int, float)):
+                    out[name] = float(v)
+        if virEnvOwnsEgo and target == egoId and backend.egoActor() is not None:
+            ego = backend.egoActor()
+            ctl = ego.get_control()
+            wheels = (carla.VehicleWheelLocation.FL_Wheel, carla.VehicleWheelLocation.FR_Wheel)
+            out['steerAngle'] = math.radians(sum(ego.get_wheel_steer_angle(w) for w in wheels) / 2.0)
+            out['throttle'], out['brake'] = ctl.throttle, ctl.brake
+        return out
+
+    def _hudSample(target):
+        """The HUD's values for ``target`` at the frame just ticked; None where there is no data."""
+        out = {}
+        rec = core.Msg_c.VehDataRecv_um.get(target)
+        valid = core.Msg_c.vehicle_msg_field_valid
+        if rec is not None:
+            if valid.get('speed'):
+                out['speed'] = rec.speed
+            if valid.get('signalLightColor') and valid.get('signalLightDistance'):
+                out['signalColor'] = rec.signalLightColor
+                out['signalDistance'] = rec.signalLightDistance
+            if valid.get('speedDesired'):
+                out['advisory'] = rec.speedDesired
+        # A physics ego: its measured speed and the control PhysX applied, from this tick's snapshot.
+        if virEnvOwnsEgo and target == egoId and backend.egoActor() is not None:
+            ego = backend.egoActor()
+            vel = ego.get_velocity()
+            ctl = ego.get_control()
+            out['speed'] = math.sqrt(vel.x * vel.x + vel.y * vel.y)
+            out['throttle'], out['brake'] = ctl.throttle, ctl.brake
+        return out
+    cellSpeed = None         # what the cell last commanded (cellOnTraffic only)
+    xilSpeedSeen = False
 
     try:
         # Checked here rather than inside the bring-up, so a missing route fails
@@ -297,7 +385,8 @@ def main(argv=None):
             sp = Pose(x=cs['EgoSpawnPose'][0], y=cs['EgoSpawnPose'][1],
                       z=cs['EgoSpawnPose'][2], headingDeg=cs['EgoSpawnPose'][3])
             if not _bringUpEgo(cs, backend, egoDriver, world, virEnvOwnsEgo,
-                               useFixsDriver, useWireActuation, useEmbedded, sp, True):
+                               useFixsDriver, useWireActuation, useEmbedded, sp, True,
+                               egoPhysics):
                 return -1
             egoIsUp = True
         elif deferEgoSpawn:
@@ -322,6 +411,8 @@ def main(argv=None):
         phase = {k: 0.0 for k in
                  ("fixs recv", "orchestrate", "flush batch", "world.tick",
                   "z audit", "readback+send", "pacing sleep")}
+        if views.active():
+            phase["views"] = 0.0
 
         while simTime < simEndTime:
             # ---- core: recv (only on the feed boundary) -> spawn / pose (batch)
@@ -348,7 +439,7 @@ def main(argv=None):
                           % (egoId, simTime, sp.x, sp.y, sp.z, sp.headingDeg))
                     if not _bringUpEgo(cs, backend, egoDriver, world, virEnvOwnsEgo,
                                        useFixsDriver, useWireActuation,
-                                       useEmbedded, sp, False):
+                                       useEmbedded, sp, False, egoPhysics):
                         break
                     egoIsUp = True
 
@@ -458,13 +549,30 @@ def main(argv=None):
                             spectator.id,
                             _spectatorTransform(tf, spectatorHeight, spectatorAlignYaw))
 
+            if views.active():
+                _t0 = time.monotonic()
+                views.update(_viewActor, simTime)
+                phase["views"] += time.monotonic() - _t0
+
             _t0 = time.monotonic()
             backend.flushBatch()   # one acknowledged apply: vehicles + camera
             phase["flush batch"] += time.monotonic() - _t0
             _t0 = time.monotonic()
-            world.tick()               # advance Carla one sub-step
+            frameId = world.tick()     # advance Carla one sub-step
             backend.noteWorldTicked()  # every actor now has a snapshot
             phase["world.tick"] += time.monotonic() - _t0
+            if views.wantsHud():
+                _t0 = time.monotonic()
+                views.sampleHud(frameId, _hudSample)
+                phase["views"] += time.monotonic() - _t0
+            if plots.active():
+                from CommonLib.fixs import plot as _appPlot
+                appValues, appMarks = _appPlot.take()
+                sample = {}
+                for target in plots.targets():
+                    sample[target] = _plotSample(target)
+                    sample[target].update(('app.' + k, v) for k, v in appValues.items())
+                plots.add(simTime, sample, appMarks)
 
             # SUMO <-> CARLA elevation audit, once per exchange. Here rather than
             # inside setVehiclePose because it asks whether the two MAPS agree,
@@ -489,9 +597,17 @@ def main(argv=None):
                         # target is verifiable.
                         d.speed = es.speed
                         d.speedDesired = lastAdvisory
+                        if xilSpeedWanted:
+                            # the bench's speed; the measured one until the bench first answers
+                            vDyno = getattr(_fixsDriver._instance, 'vDyno', None)
+                            d.speedDesired = es.speed if vDyno is None else vDyno
+                            if vDyno is not None and not xilSpeedSeen:
+                                xilSpeedSeen = True
+                                print("XilSetup.SpeedTo*: the bench's speed reaches TrafficLayer from t=%.2f" % simTime)
                         d.positionX, d.positionY, d.positionZ = es.x, es.y, es.z
                         d.heading = es.heading
                         d.grade = es.grade
+                        d.lightIndicators = VirEnvCore.encodeLightBits(es.brake, es.indL, es.indR)
                         core.Msg_c.VehDataSend_um.setdefault(0, []).append(d)
                         if dataLog.isOpen() and logWanted(d.id):
                             dataLog.logVehicle(simTime, d)
@@ -622,9 +738,22 @@ def main(argv=None):
             dataLog.close()
         if poseLog is not None:
             poseLog.close()
+        # Before the views close, so a dyno the controller holds ramps down on camera.
+        if embedded is not None:
+            embedded, _closing = None, embedded
+            _closing.shutdown()
+        views.close()
+        plots.close()
         if virEnvOwnsEgo:
             backend.destroyEgo()
     finally:
+        if embedded is not None:
+            try:
+                embedded.shutdown()
+            except Exception as exc:
+                print('Ego controller shutdown failed: %s' % exc)
+        views.close()
+        plots.close()
         core.shutdown()
         settings = world.get_settings()
         if settings.synchronous_mode:
@@ -634,7 +763,7 @@ def main(argv=None):
 
 
 def _bringUpEgo(cs, backend, egoDriver, world, virEnvOwnsEgo, useFixsDriver,
-                useWireActuation, useEmbedded, sp, settleOutOfBand):
+                useWireActuation, useEmbedded, sp, settleOutOfBand, egoPhysics=None):
     """Spawn the ego at `sp` and wire whichever driver owns it. -> bool
 
     Peer of the ``bringUpEgo`` lambda in mainVirCarla.cpp:282, and callable from
@@ -651,7 +780,8 @@ def _bringUpEgo(cs, backend, egoDriver, world, virEnvOwnsEgo, useFixsDriver,
     there advances Carla past the feed and desyncs every mirrored vehicle. A
     deferred ego therefore settles inside the co-sim ticks instead.
     """
-    if backend.spawnEgo(cs['EgoBlueprint'], sp, cs['TrafficManagerPort']) == kNoHandle:
+    if backend.spawnEgo(cs['EgoBlueprint'], sp, cs['TrafficManagerPort'],
+                        color=cs['EgoColor'], physics=egoPhysics) == kNoHandle:
         print('ego spawn failed', file=sys.stderr)
         return False
 
@@ -736,7 +866,7 @@ def _openDataLog(config):
         return dataLog
     path = dls['DataLogPath']
     if not path or path == 'auto':
-        path = os.path.join('_datalog', 'vircarla.csv')
+        path = perRunPath(os.path.join('_datalog', 'vircarla.csv'))
     if dataLog.open(path, dls['DataLogFields']):
         print('DataLogger -> %s (FIXS/SUMO-VISSIM wire convention)' % dataLog.path())
     else:

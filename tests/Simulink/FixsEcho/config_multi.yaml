@@ -1,0 +1,25 @@
+# FIXS block test, three egos: SUMO drives ego, ego2 and ego3 around the SimpleEchoClient loop,
+# each starting on a different side. The block's vector ports carry one element per ego, in this order.
+SimulationSetup:
+    EnableRealSim: true
+    EnableVerboseLog: false
+    SelectedTrafficSimulator: 'SUMO'
+    TrafficSimulatorIP: "127.0.0.1"
+    TrafficSimulatorPort: 1337
+    VehicleMessageField: [id, type, vehicleClass, speed, acceleration, positionX, positionY, heading, linkId, laneId, speedDesired, accelerationDesired]
+    EnableExternalDynamics: true
+
+SumoSetup:
+    EnableAutoLaunch: false
+
+ApplicationSetup:
+    EnableApplicationLayer: false
+    VehicleSubscription:
+
+XilSetup:
+    EnableXil: true
+    VehicleSubscription:
+    -   type: ego
+        attribute: {id: ['ego', 'ego2', 'ego3'], radius: [0, 0, 0]}
+        ip: ['127.0.0.1']
+        port: [2555]

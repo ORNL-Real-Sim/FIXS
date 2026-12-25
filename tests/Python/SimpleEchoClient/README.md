@@ -6,9 +6,8 @@ A simple Python client that receives VehicleData from TrafficLayer.exe and echoe
 
 1. Create conda environment (first time only):
 ```bash
-conda create -n realsim python=3.9
+conda env create -f ../../../environment.yml
 conda activate realsim
-pip install -r ../../../requirements.txt
 ```
 
 2. Ensure SUMO is installed and accessible in your PATH
@@ -83,8 +82,8 @@ each delivers to the client:
 
 Before the #176 fix, `all` was dead code on the SUMO path (`subscribeAllVehicle` parsed
 but never consumed) so it delivered **0** vehicles. After the fix it delivers the whole
-network, giving the stable ordering `all > radius > ego_only`. (The cap is
-`N_MAX_VEH = 100` in `TrafficHelper.h`; this loop holds ~30 on its lanes.)
+network, giving the stable ordering `all > radius > ego_only`. (No send cap applies on
+this path; `CarMakerSetup.MaxVehiclesSent` limits CarMaker co-sim only.)
 
 Run directly (resolve the realsim python first):
 ```bash

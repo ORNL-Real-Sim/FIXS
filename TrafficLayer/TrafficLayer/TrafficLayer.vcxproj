@@ -22,8 +22,10 @@
     <ClCompile Include="..\..\CommonLib\ConfigHelper.cpp" />
     <ClCompile Include="..\..\CommonLib\MsgHelper.cpp" />
     <ClCompile Include="..\..\CommonLib\SocketHelper.cpp" />
+    <ClCompile Include="..\..\CommonLib\TraciRelay.cpp" />
     <ClCompile Include="..\..\CommonLib\TrafficHelper.cpp" />
     <ClCompile Include="..\..\CommonLib\XilGuard.cpp" />
+    <ClCompile Include="..\..\CommonLib\libsumo\foreign\tcpip\storage.cpp" />
     <ClCompile Include="..\..\CommonLib\VissimDSProxyHelper.cpp" />
     <ClCompile Include="DSProxyMode.cpp" />
     <ClCompile Include="mainTrafficLayer.cpp" />
@@ -34,6 +36,7 @@
     <ClInclude Include="..\..\CommonLib\SocketHelper.h" />
     <ClInclude Include="..\..\CommonLib\TrafficHelper.h" />
     <ClInclude Include="..\..\CommonLib\VehDataMsgDefs.h" />
+    <ClInclude Include="..\..\CommonLib\TraciRelay.h" />
     <ClInclude Include="..\..\CommonLib\RealSimVersion.h" />
     <ClInclude Include="..\..\CommonLib\VissimDSProxyHelper.h" />
     <ClInclude Include="DSProxyMode.h" />
@@ -119,7 +122,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\..\CommonLib\libsumo;..\..\CommonLib\yaml-cpp\build\include;..\..\CommonLib\yaml-cpp\include;..\..\CommonLib\libevent\build\bin\Release;..\..\CommonLib\libevent\compat;..\..\CommonLib\libevent\build\include;..\..\CommonLib\libevent\include;..\..\CommonLib\libevent;..\..\CommonLib\libevent\.\WIN32-Code;..\..\CommonLib</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\CommonLib\libsumo;..\..\CommonLib\yaml-cpp\build\include;..\..\CommonLib\yaml-cpp\include;..\..\CommonLib</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <ShowIncludes>false</ShowIncludes>
     </ClCompile>
@@ -127,7 +130,7 @@
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>..\..\CommonLib\libsumo\bin;..\..\CommonLib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>..\..\CommonLib\yaml-cpp\build\Debug\yaml-cppd.lib;..\..\CommonLib\libsumo\bin\libsumocppD.lib;..\..\CommonLib\libsumo\bin\libtracicppD.lib;..\..\CommonLib\libevent\build\lib\Release\event_extra.lib;..\..\CommonLib\libevent\build\lib\Release\event_core.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>..\..\CommonLib\yaml-cpp\build\Debug\yaml-cppd.lib;..\..\CommonLib\libsumo\bin\libsumocppD.lib;..\..\CommonLib\libsumo\bin\libtracicppD.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -142,7 +145,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\..\CommonLib\libsumo;..\..\CommonLib\yaml-cpp\build\include;..\..\CommonLib\yaml-cpp\include;..\..\CommonLib\libevent\build\bin\Release;..\..\CommonLib\libevent\compat;..\..\CommonLib\libevent\build\include;..\..\CommonLib\libevent\include;..\..\CommonLib\libevent;..\..\CommonLib\libevent\.\WIN32-Code;..\..\CommonLib</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\CommonLib\libsumo;..\..\CommonLib\yaml-cpp\build\include;..\..\CommonLib\yaml-cpp\include;..\..\CommonLib</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <Link>
@@ -151,7 +154,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>..\..\CommonLib\libsumo\bin;..\..\CommonLib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>..\..\CommonLib\yaml-cpp\build\Release\yaml-cpp.lib;..\..\CommonLib\libsumo\bin\libsumocpp.lib;..\..\CommonLib\libsumo\bin\libtracicpp.lib;..\..\CommonLib\libevent\build\lib\Release\event_extra.lib;..\..\CommonLib\libevent\build\lib\Release\event_core.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>..\..\CommonLib\yaml-cpp\build\Release\yaml-cpp.lib;..\..\CommonLib\libsumo\bin\libsumocpp.lib;..\..\CommonLib\libsumo\bin\libtracicpp.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -188,7 +191,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NOMINMAX;_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\..\CommonLib\libsumo;..\..\CommonLib\yaml-cpp\build\include;..\..\CommonLib\yaml-cpp\include;..\..\CommonLib\libevent\build\bin\Release;..\..\CommonLib\libevent\compat;..\..\CommonLib\libevent\build\include;..\..\CommonLib\libevent\include;..\..\CommonLib\libevent;..\..\CommonLib\libevent\.\WIN32-Code;..\..\CommonLib</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\CommonLib\libsumo;..\..\CommonLib\yaml-cpp\build\include;..\..\CommonLib\yaml-cpp\include;..\..\CommonLib</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
     </ClCompile>

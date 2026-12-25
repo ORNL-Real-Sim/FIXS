@@ -145,11 +145,18 @@ REM Step 4c: Carla virtual environment (libcarla + VirCarlaEnv)
 REM   PUBLIC component (open-source Carla) - NOT gated by
 REM   RS_FIXS_AUTOMATION; it builds on CI too. Skips internally
 REM   when Carla is not configured (~/.fixs/carla.json). #109.
+REM   A skip exits 0; a nonzero exit is a real build failure, which
+REM   is fatal under RS_FIXS_AUTOMATION: the release ships Carla, so
+REM   it must not ship without VirCarlaEnv.exe. #380.
 REM ============================================================
 echo [4c/9] Building Carla virtual environment (VirCarlaEnv)...
 call powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0\4c_carla_virenv.ps1" -RunMode inline
 if !ERRORLEVEL! neq 0 (
-    echo WARNING: VirCarlaEnv build failed or skipped
+    if defined RS_FIXS_AUTOMATION (
+        echo ERROR: VirCarlaEnv build failed - a release must not ship without it
+        goto :failed
+    )
+    echo WARNING: VirCarlaEnv build failed
 )
 echo.
 
@@ -279,6 +286,17 @@ REM every FIXS/ anyone fetches, with nothing failing to say so.
 if exist "%SOURCE_PATH%\CommonLib\templates" (
     echo   - CommonLib\templates
     xcopy /Y /E /I "%SOURCE_PATH%\CommonLib\templates" "%RELEASE_PATH%\CommonLib\templates" >nul
+)
+REM ...and the FIXS Simulink block: the library, its bus dictionary and the +fixs code
+REM it runs. Named files, not the folder, so tools\ and src\ stay out of the release;
+REM its fixs_socket.mexw64 is built straight into build\CommonLib\matlab by step 6.
+if exist "%SOURCE_PATH%\CommonLib\matlab\FIXS.slx" (
+    echo   - CommonLib\matlab
+    if not exist "%RELEASE_PATH%\CommonLib\matlab" mkdir "%RELEASE_PATH%\CommonLib\matlab"
+    for %%f in (FIXS.slx FIXS.sldd slblocks.m README.md) do (
+        copy /Y "%SOURCE_PATH%\CommonLib\matlab\%%f" "%RELEASE_PATH%\CommonLib\matlab\" >nul
+    )
+    xcopy /Y /E /I "%SOURCE_PATH%\CommonLib\matlab\+fixs" "%RELEASE_PATH%\CommonLib\matlab\+fixs" >nul
 )
 REM Drop the compiled caches /E picked up. Swept once over CommonLib rather than
 REM inside the loop above: a `for /d /r` nested in a `for /d` does not fire, and

@@ -91,21 +91,21 @@ scripts\dispatch\2_core_components.bat
 # VISSIM driver models only
 scripts\dispatch\3_vissim_components.bat
 
-# CarMaker (auto-generates BuildConfig files based on dependencies.yaml)
-powershell -ExecutionPolicy Bypass -File scripts\dispatch\4a_carmaker_components.ps1
+# CarMaker executables (versions from dependencies.yaml)
+powershell -ExecutionPolicy Bypass -File scripts\dispatch\5a_carmaker_components.ps1
 
-# dSPACE libraries
-powershell -ExecutionPolicy Bypass -File scripts\dispatch\4b_carmaker_dspace.ps1
+# dSPACE libraries + CarMaker-for-dSPACE BuildConfig files (doc/dSPACEDoc.md)
+powershell -ExecutionPolicy Bypass -File scripts\dispatch\5b_carmaker_dspace.ps1
 
 # MATLAB MEX file
-powershell -ExecutionPolicy Bypass -File scripts\dispatch\5_mex_realsim_socket.ps1
+powershell -ExecutionPolicy Bypass -File scripts\dispatch\6_mex_realsim_socket.ps1
 ```
 
 ### Build System Features
 
 - **Automated tool detection**: [scripts/dispatch/detect_tool_paths.ps1](scripts/dispatch/detect_tool_paths.ps1) finds Visual Studio, MATLAB, dSPACE, and CarMaker installations
 - **Version management**: [dependencies.yaml](dependencies.yaml) defines all tool versions; scripts parse this to determine what to build
-- **BuildConfig auto-generation**: CarMaker BuildConfig Python files are dynamically generated for each CarMaker/MATLAB version combination
+- **BuildConfig auto-generation**: `5b_carmaker_dspace.ps1` generates the CarMaker-for-dSPACE BuildConfig Python files for each CarMaker/dSPACE version combination
 - **Modular scripts**: Each subsystem has dedicated build script in [scripts/dispatch/](scripts/dispatch/)
 - **Build logs**: Detailed logs in `scripts/dispatch/build.log` and `scripts/dispatch/build_summary.log`
 - **Debug/Release**: Set `RS_BUILD_CONFIG` environment variable to switch between Debug and Release builds
@@ -479,6 +479,7 @@ Forward-looking decisions for unifying the virtual-environment bridges (CarMaker
 - VISSIM-specific: [doc/VISSIMdoc.md](doc/VISSIMdoc.md)
 - SUMO-specific: [doc/SUMOdoc.md](doc/SUMOdoc.md)
 - CarMaker-specific: [doc/CarMakerDoc.md](doc/CarMakerDoc.md)
+- dSPACE-specific: [doc/dSPACEDoc.md](doc/dSPACEDoc.md)
 
 ---
 
@@ -490,7 +491,7 @@ Forward-looking decisions for unifying the virtual-environment bridges (CarMaker
 - **`TrafficHelper.cpp` (~1743 lines)** — SUMO and VISSIM logic is fully interleaved; tracked in milestone 0.8.0. Avoid adding to it; route new functionality to helper sub-files instead.
 - **`mainTrafficLayer.cpp` (~1396 lines)** — The main() function does too much directly. Issue #113 tracks a refactor. Prefer adding logic in helper classes, not directly in main.
 - **`ConfigHelper.cpp` (~1169 lines)** — Has dead `// TODO: add code` branches and commented-out error blocks; safe to clean up but not urgent.
-- **`MsgHelper.py` (~28k lines)** — Almost certainly has dead code paths. Any changes there should be narrow and tested; full audit deferred.
+- **`MsgHelper.py` (~680 lines)** — Likely has dead code paths. Any changes there should be narrow and tested; full audit deferred.
 
 ### No automated CI
 - Python unit tests run locally only (`tests/Python/unit/`). Issue #57 tracks GitHub Actions setup. When suggesting test commands, always direct to `python -m pytest tests/Python/unit/ -v` — this is the one simulator-free path.
@@ -503,10 +504,11 @@ Forward-looking decisions for unifying the virtual-environment bridges (CarMaker
 - External contributors see `ProprietaryFiles/` as an inaccessible submodule — don't ask them to modify it.
 
 ### Documentation gaps (issue #137)
-- RTD `doc/BUILD.md` and `doc/CarlaDoc.md` are orphaned from the TOC — they build but aren't linked in `index.rst`.
-- Python CommonLib (`ConfigHelper.py`, `MsgHelper.py`, `SocketHelper.py`) has zero docstrings; Sphinx autodoc will produce empty pages until added.
+- The docs build clean with warnings as errors (RTD `fail_on_warning` + the `docs.yml` PR check); how versions are published is in `doc/DEVELOPER_GUIDE.md` → Documentation.
+- Still open: the tutorials (`doc/tutorials/`) are stale and should be rebuilt on `tests/Python/SimpleEchoClient`.
+- Python CommonLib (`ConfigHelper.py`, `MsgHelper.py`, `SocketHelper.py`) has almost no docstrings, and `doc/api/index.md` is still a stub; autodoc waits on the docstrings.
 - C++ headers (`ConfigHelper.h`, `SocketHelper.h`, `MsgHelper.h`) have no Doxygen comments; C++ API doc is deferred until issue #137 is addressed.
 
 ### Build system
-- `generate_version.ps1` requires git tags to exist; falls back to a placeholder version string otherwise. Mention this when helping with release tagging.
+- The compiled version is the root `VERSION` file (#279), not git tags. A new `dev_vX.Y.Z` train must bump it; CI's detect job fails a train build or PR whose `VERSION` differs.
 - Script numbering in `scripts/dispatch/` (4a, 4b, 5, 6) is non-linear — a known rough edge, not a bug.

@@ -213,4 +213,22 @@ if ($UseLogging) {
     }
 }
 
+# The FIXS Simulink block's transport, built next to the library that uses it.
+$FixsSource = Join-Path $SourceDir 'matlab\src\fixs_socket.cpp'
+$FixsOutDir = Join-Path $MexOutDir 'matlab'
+New-Item -ItemType Directory -Path $FixsOutDir -Force | Out-Null
+Write-Host 'Invoking mex for fixs_socket...'
+$output = & cmd /c "`"$MexBat`" -largeArrayDims -outdir `"$FixsOutDir`" `"$FixsSource`" 2>&1"
+if ($UseLogging) { $output | Out-File -FilePath $LogOutput -Append -Encoding UTF8 } else { $output | Write-Host }
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'fixs_socket MEX build FAILED!'
+    if ($UseLogging) { '===> fixs_socket.mexw64 build FAILED' | Out-File -FilePath $LogSummary -Append -Encoding UTF8 }
+    $BuildResult = 1
+} else {
+    Write-Host "fixs_socket MEX built: $FixsOutDir\fixs_socket.mexw64"
+    # Also next to the source library, which is what --setup matlab puts on a checkout's path.
+    Copy-Item -Path (Join-Path $FixsOutDir 'fixs_socket.mexw64') -Destination (Join-Path $SourceDir 'matlab') -Force
+    if ($UseLogging) { '===> fixs_socket.mexw64 build SUCCESS' | Out-File -FilePath $LogSummary -Append -Encoding UTF8 }
+}
+
 Exit-Script $BuildResult
