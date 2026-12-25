@@ -30,7 +30,7 @@ def run(*argv):
 
 @pytest.fixture(scope="module")
 def help_text():
-    r = run("--help")
+    r = run("--help", "all")
     assert r.returncode == 0, r.stderr
     return r.stdout
 

@@ -17,7 +17,8 @@ REM  It is authored in FIXS (scripts\frontdoor\) and published as a release
 REM  asset. Do not edit your copy: an update will tell you when the contract
 REM  version above has moved, and the answer is to re-download, not to patch.
 REM
-REM      FIXS.bat --help              every option, from the engine
+REM      FIXS.bat                     run (double-click: asks for options first)
+REM      FIXS.bat --help              the common options, from the engine
 REM      FIXS.bat --update-fixs       fetch or refresh the FIXS build
 REM ==========================================================================
 setlocal enabledelayedexpansion
@@ -27,6 +28,16 @@ set "FRONTDOOR_CONTRACT=1"
 set "DEFAULT_REPO=ORNL-Real-Sim/FIXS"
 set "MANIFEST=%ROOT%fixs.json"
 set "LEGACY=%ROOT%fixs_sources.txt"
+set "FIXS_FRONTDOOR=%~f0"
+
+REM Explorer runs a double-click as `cmd /c <this file>` with no arguments. Then
+REM run_cosim asks for options (FIXS_ASK_OPTIONS) and the window waits at the end.
+REM findstr by full path: a unix findstr/find ahead on PATH would always say "no".
+set "DBLCLICK="
+if not "%~1"=="" goto :dbl_done
+echo %cmdcmdline% | "%SystemRoot%\System32\findstr.exe" /i /c:"%~nx0" >nul && set "DBLCLICK=1"
+if defined DBLCLICK set "FIXS_ASK_OPTIONS=1"
+:dbl_done
 
 REM The two values needed before any engine code exists on disk: where FIXS comes
 REM from, and which release this repo pins. They live in fixs.json, the same file
@@ -83,7 +94,7 @@ if not exist "%ROOT%FIXS\FIXS_VERSION.txt" (
     call :fetch_fixs "%FIXS_VERSION%"
     if errorlevel 1 (
         echo [FIXS] setup failed - see above. Not continuing.
-        pause
+        if defined DBLCLICK pause
         exit /b 1
     )
 )
@@ -100,7 +111,7 @@ call :findpy || exit /b 1
 REM Captured BEFORE pause: pause resets ERRORLEVEL to 0, so exiting after it would
 REM report every failed run as a success to whatever called this.
 set "RC=%ERRORLEVEL%"
-pause
+if defined DBLCLICK pause
 exit /b %RC%
 
 REM ------------------------------------------------------------------ helpers
@@ -198,7 +209,7 @@ set "PY=python"
 where python >nul 2>nul || set "PY=py"
 where %PY% >nul 2>nul || (
     echo [FIXS] No python 3 found on PATH. Install one, then run FIXS.bat --setup
-    pause
+    if defined DBLCLICK pause
     exit /b 1
 )
 exit /b 0
