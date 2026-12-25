@@ -2,13 +2,15 @@
 gui/mapview.py - the map window behind the Run tab's track view and route editor (#78).
 
 MapView draws a map's OpenDRIVE roads over an optional OSM or satellite underlay,
-zooms around the cursor and pans by dragging. In 'route' mode it edits the ego route
-with start / stop / end pins, re-routed on the SUMO network on every change; the app's
-own route is drawn dashed beside it. MapDialog wraps it with a map picker (switch to any
-map from `run_cosim --list maps`, downloading road files from the library when needed).
+zooms around the cursor, pans by dragging and turns with Shift+scroll or a right-drag.
+In 'route' mode it edits the ego route with start / stop / end pins, re-routed on the
+SUMO network on every change; the app's own route is drawn dashed beside it. MapDialog
+wraps it with a map picker (switch to any map from `run_cosim --list maps`, downloading
+road files from the library when needed). MapPreview is the same map, read-only and
+small, for the Run tab's track card.
 
-Entry points for the Run tab: open_track(), edit_route() (both return a MapResult),
-thumbnail(), app_route_for().
+Entry points for the Run tab: MapPreview, open_track(), edit_route() (both return a
+MapResult), thumbnail(), app_route_for().
 """
 import math
 import os
@@ -20,34 +22,52 @@ from . import prefer_system_icu
 prefer_system_icu()
 
 import numpy as np  # noqa: E402
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import (QAction, QColor, QFont, QKeySequence,  # noqa: E402
-                           QPainter, QPainterPath, QPen, QPixmap, QShortcut)
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal  # noqa: E402
+from PySide6.QtGui import (QAction, QColor, QFont, QKeySequence, QPainter,  # noqa: E402
+                           QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut)
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFrame,  # noqa: E402
                                QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem,
                                QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout,
                                QLabel, QMenu, QMessageBox, QProgressBar, QPushButton,
-                               QScrollArea, QSizePolicy, QStackedWidget, QToolButton,
+                               QScrollArea, QSizePolicy, QStackedLayout, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from . import routing, style, tiles, xodr  # noqa: E402
 
-LANE_FILL = {"driving": "#50545B", "bidirectional": "#50545B", "onRamp": "#50545B",
-             "offRamp": "#50545B", "entry": "#50545B", "exit": "#50545B",
-             "connectingRamp": "#50545B", "slipLane": "#50545B", "stop": "#50545B",
-             "parking": "#5E626A", "shoulder": "#6E737A", "border": "#8B9097",
-             "median": "#9AA39A", "sidewalk": "#C9CCCF", "walking": "#C9CCCF",
-             "biking": "#4F6F5C", "bike": "#4F6F5C", "restricted": "#7A7F86",
-             "curb": "#B5B8BC"}
+DRIVE_TYPES = frozenset(("driving", "bidirectional", "onRamp", "offRamp", "entry", "exit",
+                         "connectingRamp", "slipLane", "stop"))
+LANE_CLASS = dict({t: "drive" for t in DRIVE_TYPES}, parking="parking", shoulder="shoulder",
+                  border="border", median="median", sidewalk="walk", walking="walk", curb="curb",
+                  biking="bike", bike="bike", restricted="restricted")
 MARK = {"white": "#F5F5F5", "yellow": "#F2C94C"}
-BACKGROUND = "#E8EAE4"
 PIN_COLOR = {"start": "#16A34A", "via": "#334155", "end": "#DC2626"}
 ROUTE_COLOR = "#1F6FEB"
 APP_ROUTE_COLOR = "#A21CAF"
 SIGNAL_COLOR = "#E5484D"
-ROAD_OPACITY = {"none": 1.0, "osm": 0.55, "sat": 0.62}
+_OVER_IMAGE = {"parking": "#48505B", "shoulder": "#454C56", "bike": "#2F6B4F", "restricted": "#48505B"}
+# How the roads are drawn: on the plain background (light / dark theme) and over each underlay.
+# casing: a bright outline under the road fill, so roads stand out from the imagery.
+LOOKS = {
+    "light": {"bg": "#E8EAE4", "drive": "#50545B", "casing": None, "opacity": 1.0, "dark_map": False,
+              "lanes": {"parking": "#5E626A", "shoulder": "#6E737A", "border": "#8B9097",
+                        "median": "#9AA39A", "walk": "#C9CCCF", "curb": "#B5B8BC", "bike": "#4F6F5C",
+                        "restricted": "#7A7F86"},
+              "route": ROUTE_COLOR, "app": APP_ROUTE_COLOR, "halo": "#FFFFFF"},
+    "dark": {"bg": "#1B1F24", "drive": "#5A616B", "casing": None, "opacity": 1.0, "dark_map": True,
+             "lanes": {"parking": "#4D545E", "shoulder": "#454B54", "border": "#3A4048",
+                       "median": "#33413A", "walk": "#343A42", "curb": "#4A5059", "bike": "#35574A",
+                       "restricted": "#474D56"},
+             "route": "#4C9AFF", "app": "#E879F9", "halo": "#0B0D10"},
+    "osm": {"bg": "#F2EFE9", "drive": "#2F343C", "casing": "#FFFFFF", "opacity": 0.9, "dark_map": False,
+            "tiles": 0.7,
+            "lanes": _OVER_IMAGE, "route": ROUTE_COLOR, "app": APP_ROUTE_COLOR, "halo": "#FFFFFF"},
+    "sat": {"bg": "#1E201E", "drive": "#23272E", "casing": "#F8FAFC", "opacity": 0.86, "dark_map": True,
+            "tiles": 0.85,
+            "lanes": _OVER_IMAGE, "route": ROUTE_COLOR, "app": APP_ROUTE_COLOR, "halo": "#FFFFFF"},
+}
 UNDERLAYS = (("none", "Roads"), ("osm", "Street map"), ("sat", "Satellite"))
 ROUTE_NOTE = "The run drives this route instead of the app's own. The scenario yaml is not changed."
+NAV_TIP = "Scroll to zoom, drag to move. Shift+scroll or right-drag turns the map."
 
 
 @dataclass(frozen=True)
@@ -212,9 +232,12 @@ def _merc_arr(lonlat):
 
 
 def map_data(map_info):
-    """MapData from one `run_cosim --list maps --json` record (needs xodr and/or net)."""
-    return MapData(map_info.get("xodr"), map_info.get("net"), name=map_info.get("name"),
+    """MapData from one `run_cosim --list maps --json` record (needs xodr and/or net), with
+    its drawing paths built, so a worker thread can do all the slow part."""
+    data = MapData(map_info.get("xodr"), map_info.get("net"), name=map_info.get("name"),
                    title=map_info.get("title"), place=map_info.get("place"))
+    _layers(data)                          # the drawing paths, built here on the caller's worker thread
+    return data
 
 
 def app_route_for(app_info, map_info):
@@ -241,9 +264,123 @@ def map_status(map_info):
 
 
 # --------------------------------------------------------------------------- #
+# Roads: paths built once per map, restyled per look
+# --------------------------------------------------------------------------- #
+def _layers(data):
+    """A map's roads as QPainterPaths by lane class, built once and kept on `data`."""
+    got = getattr(data, "_qt_layers", None)
+    if got is not None:
+        return got
+    lanes, sumo = {}, {}
+    for lane in data.lanes:
+        if lane[0] == "sumo":
+            _polyline(sumo.setdefault(lane[2], QPainterPath()), data, lane[1])
+        else:
+            _polygon(lanes.setdefault(LANE_CLASS.get(lane[0], "drive"), QPainterPath()), data, lane[1])
+    for path in lanes.values():
+        path.setFillRule(Qt.FillRule.WindingFill)       # lanes overlap at junctions
+    net = QPainterPath()
+    if data.roads is not None and data.network is not None:
+        for arr in data.edges_disp().values():
+            if len(arr) >= 2:
+                _polyline(net, data, arr)
+    marks = {}
+    for color, pts in data.marks:
+        _polyline(marks.setdefault(color, QPainterPath()), data, pts)
+    cross = QPainterPath()
+    for pts in data.crosswalks:
+        _polygon(cross, data, pts)
+    cross.setFillRule(Qt.FillRule.WindingFill)
+    data._qt_layers = {"lanes": lanes, "sumo": sumo, "net": net, "marks": marks, "cross": cross}
+    return data._qt_layers
+
+
+def _pen(color, width, cosmetic=False, cap=Qt.PenCapStyle.RoundCap, dashed=False):
+    pen = QPen(QColor(color), width, Qt.PenStyle.SolidLine, cap, Qt.PenJoinStyle.RoundJoin)
+    pen.setCosmetic(cosmetic)
+    if dashed:
+        pen.setDashPattern([2.2, 1.6])
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    return pen
+
+
+class _Roads:
+    """One map's road items in a scene. restyle() switches the look, rescale() follows
+    the zoom; neither rebuilds anything."""
+
+    def __init__(self, data, scene):
+        L = _layers(data)
+        self.items = []
+
+        def add(path, z):
+            it = QGraphicsPathItem(path)
+            it.setZValue(z)
+            scene.addItem(it)
+            self.items.append(it)
+            return it
+        drive = L["lanes"].get("drive")
+        self.casing = add(drive, 0.8) if drive is not None else None
+        self.sumo_casing = {n: add(p, 0.8) for n, p in L["sumo"].items()}
+        self.net = add(L["net"], 0.9) if not L["net"].isEmpty() else None
+        self.lanes = {k: add(p, 1.0 if k == "drive" else 0.95) for k, p in L["lanes"].items()}
+        self.sumo = {n: add(p, 1.0) for n, p in L["sumo"].items()}
+        self.marks = {c: add(p, 2) for c, p in L["marks"].items()}
+        self.cross = add(L["cross"], 3) if not L["cross"].isEmpty() else None
+        self.look = None
+
+    def restyle(self, look):
+        self.look = look
+        lk = LOOKS[look]
+        drive, cas = QColor(lk["drive"]), lk["casing"]
+        for k, it in self.lanes.items():
+            col = lk["drive"] if k == "drive" else lk["lanes"].get(k)
+            it.setVisible(col is not None)
+            if col is not None:
+                it.setPen(_pen(col, 1.0, cosmetic=True))     # thin roads stay visible zoomed out
+                it.setBrush(QColor(col))
+        for n, it in self.sumo.items():
+            it.setPen(_pen(drive, 3.3 * n, cap=Qt.PenCapStyle.FlatCap))
+        for n, it in self.sumo_casing.items():
+            it.setVisible(cas is not None)
+            if cas:
+                it.setPen(_pen(cas, 3.3 * n + 2.0, cap=Qt.PenCapStyle.FlatCap))
+        if self.casing is not None:
+            self.casing.setVisible(cas is not None)
+            if cas:
+                self.casing.setPen(_pen(cas, 2.6, cosmetic=True))
+                self.casing.setBrush(Qt.BrushStyle.NoBrush)
+        if self.net is not None:
+            self.net.setPen(_pen(drive, 2.0, cosmetic=True))  # a minimum road width at any zoom
+        if self.cross is not None:
+            self.cross.setPen(QPen(QColor(255, 255, 255, 200), 0.15))
+            self.cross.setBrush(QColor(255, 255, 255, 110))
+        for it in [self.casing, self.net] + list(self.lanes.values()) + list(self.sumo.values()) \
+                + list(self.sumo_casing.values()):
+            if it is not None:
+                it.setOpacity(lk["opacity"])
+
+    def rescale(self, scale):
+        """scale: screen pixels per scene metre. Markings stay at least a hairline wide and
+        are hidden once lanes are only a few pixels across."""
+        mpp = 1.0 / max(scale, 1e-9)
+        show = mpp < 0.5
+        for color, it in self.marks.items():
+            it.setVisible(show)
+            if show:
+                it.setPen(QPen(QColor(MARK[color]), max(0.15, 0.8 * mpp), Qt.PenStyle.SolidLine,
+                               Qt.PenCapStyle.FlatCap))
+        if self.cross is not None:
+            self.cross.setVisible(mpp < 1.0)
+
+
+# --------------------------------------------------------------------------- #
 # Items
 # --------------------------------------------------------------------------- #
 class _Pin(QGraphicsItem):
+    """A route pin, upright at any zoom or rotation, with an arrow for the driving
+    direction. click: where it was put (network x/y), None once the user picked the
+    direction; a pin with a click may move to another carriageway when the route
+    changes."""
     R = 10
 
     def __init__(self, kind):
@@ -252,33 +389,61 @@ class _Pin(QGraphicsItem):
         self.number = 0
         self.edge = None
         self.net_xy = (0.0, 0.0)
+        self.click = None
+        self.heading = None
+        self.dir_scene = None
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
         self.setZValue(20)
 
     def boundingRect(self):
-        return QRectF(-34, -38, 68, 52)
+        return QRectF(-38, -42, 76, 84)
 
     def glyph(self):
         return {"start": "S", "end": "E"}.get(self.kind, str(self.number))
 
+    def screen_dir(self):
+        """Unit driving direction on screen, or None."""
+        if self.dir_scene is None or self.scene() is None or not self.scene().views():
+            return None
+        t = self.scene().views()[0].transform()
+        v = t.map(self.dir_scene) - t.map(QPointF(0, 0))
+        n = math.hypot(v.x(), v.y())
+        return (v.x() / n, v.y() / n) if n > 1e-12 else None
+
     def paint(self, p, _opt, _w=None):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         col = QColor(PIN_COLOR[self.kind])
+        R = self.R
+        d = self.screen_dir()
+        if d is not None:
+            ux, uy = d
+            tip = QPointF(ux * (R + 10), uy * (R + 10))
+            arrow = QPainterPath(tip)
+            arrow.lineTo(ux * (R - 3) - uy * 8, uy * (R - 3) + ux * 8)
+            arrow.lineTo(ux * (R - 3) + uy * 8, uy * (R - 3) - ux * 8)
+            arrow.closeSubpath()
+            p.setPen(QPen(QColor("white"), 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                          Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(col)
+            p.drawPath(arrow)
         p.setPen(QPen(QColor("white"), 2.5))
         p.setBrush(col)
-        p.drawEllipse(QPointF(0, 0), self.R, self.R)
+        p.drawEllipse(QPointF(0, 0), R, R)
         f = QFont()
         f.setBold(True)
         f.setPointSizeF(9)
         p.setFont(f)
         p.setPen(QColor("white"))
-        p.drawText(QRectF(-self.R, -self.R, 2 * self.R, 2 * self.R), Qt.AlignmentFlag.AlignCenter, self.glyph())
+        p.drawText(QRectF(-R, -R, 2 * R, 2 * R), Qt.AlignmentFlag.AlignCenter, self.glyph())
         if self.kind == "via":
             return
         label = "Start" if self.kind == "start" else "End"
-        w = p.fontMetrics().horizontalAdvance(label)
+        fm = p.fontMetrics()
+        w = fm.horizontalAdvance(label)
+        below = d is not None and d[1] < -0.6          # the arrow points up: the label goes under
+        y = R + 6 + fm.ascent() if below else -R - 6
         path = QPainterPath()
-        path.addText(-w / 2, -self.R - 6, f, label)
+        path.addText(-w / 2, y, f, label)
         p.setPen(QPen(QColor("white"), 3.5))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
@@ -293,6 +458,11 @@ class _Dot(QGraphicsItem):
         self.color, self.r = QColor(color), r
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
         self.setZValue(8)
+
+    def set_radius(self, r):
+        if r != self.r:
+            self.prepareGeometryChange()
+            self.r = r
 
     def boundingRect(self):
         return QRectF(-self.r - 2, -self.r - 2, 2 * self.r + 4, 2 * self.r + 4)
@@ -315,23 +485,75 @@ class _Pipe(QObject):
     exited = Signal(int)
 
 
-_ON_MAP_CSS = ("QToolButton{background:#FFFFFF;color:#111827;border:1px solid #B8BEC6;padding:3px 9px}"
-               "QToolButton:hover{background:#EEF2F7}"
-               "QToolButton:checked{background:#1F6FEB;color:#FFFFFF;border-color:#1F6FEB}"
-               "QToolButton:disabled{color:#8A9099;background:#F3F4F6}")
+def _mix(a, b, t):
+    return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
+                  round(a.blue() + (b.blue() - a.blue()) * t))
+
+
+def _chrome(widget):
+    """(background, text, border) for controls drawn on the map, from the window theme."""
+    pal = widget.palette()
+    bg, fg = pal.color(QPalette.ColorRole.Window), pal.color(QPalette.ColorRole.WindowText)
+    return bg, fg, _mix(fg, bg, 0.72)
+
+
+def _chrome_css(widget):
+    bg, fg, border = _chrome(widget)
+    acc = style.accent(widget)
+    on = widget.palette().color(QPalette.ColorRole.HighlightedText)
+    return (f"QToolButton{{background:{bg.name()};color:{fg.name()};border:1px solid {border.name()};"
+            f"padding:3px 9px}}"
+            f"QToolButton:hover{{background:{_mix(bg, fg, 0.12).name()}}}"
+            f"QToolButton:checked{{background:{acc.name()};color:{on.name()};border-color:{acc.name()}}}"
+            f"QToolButton:disabled{{color:{_mix(fg, bg, 0.55).name()}}}")
+
+
+class _Compass(QToolButton):
+    """North on the map; a click turns the map north up."""
+
+    def __init__(self, view, size=38):
+        super().__init__(view)
+        self.view = view
+        self.setFixedSize(size, size)
+        self.setToolTip("North. Click to turn the map north up.")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bg, fg, border = _chrome(self)
+        if self.underMouse():
+            bg = _mix(bg, fg, 0.12)
+        r = self.width() / 2
+        p.setPen(QPen(border, 1))
+        p.setBrush(bg)
+        p.drawEllipse(QPointF(r, r), r - 1, r - 1)
+        p.translate(r, r)
+        p.rotate(self.view.angle())
+        n = r * 0.62
+        north = QPainterPath(QPointF(0, -n))
+        north.lineTo(n * 0.36, 0)
+        north.lineTo(-n * 0.36, 0)
+        north.closeSubpath()
+        south = QPainterPath(QPointF(0, n))
+        south.lineTo(n * 0.36, 0)
+        south.lineTo(-n * 0.36, 0)
+        south.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(style.bad_color(self))
+        p.drawPath(north)
+        p.setBrush(_mix(fg, bg, 0.45))
+        p.drawPath(south)
+        p.end()
 
 
 # --------------------------------------------------------------------------- #
-# The view
+# The canvas both map views share
 # --------------------------------------------------------------------------- #
-class MapView(QGraphicsView):
-    """Scroll to zoom around the cursor, drag to pan. mode 'track' | 'route'.
-
-    In route mode the first click places the start, the next the end; after that a
-    drag on the route line adds a stop there, and a right-click offers the rest."""
-    routeChanged = Signal(object)          # EgoRoute, or None when it has no route
-    message = Signal(str)                  # a problem to show ('' clears it)
-    underlayChanged = Signal(str)
+class _Canvas(QGraphicsView):
+    """A map's roads, signals and routes. Scroll zooms around the cursor, drag pans,
+    Shift+scroll or right-drag turns the map; the look follows the window theme."""
+    activated = Signal()                   # double-click
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -342,24 +564,366 @@ class MapView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
-        self.setBackgroundBrush(QColor(BACKGROUND))
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setMouseTracking(True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         self.data = None
+        self.route = None
+        self.app_edges = None
+        self.roads = None
+        self.moved_by_user = False
+        self._signal_items, self._app_ends, self._route_ends = [], [], []
+        self._route_scene = None
+        self._drag = None
+        self._turn = None
+        self._casing = self._route_item(9, 5)
+        self._line = self._route_item(5, 6)
+        self._app_casing = self._route_item(7, 3.5)
+        self._app_line = self._route_item(4, 4, dashed=True)
+        self._buttons = []
+        self.compass = _Compass(self)
+        self.compass.clicked.connect(self.north_up)
+        self.setBackgroundBrush(QColor(LOOKS[self.look()]["bg"]))
+
+    @staticmethod
+    def _route_item(width, z, dashed=False):
+        item = QGraphicsPathItem()
+        item.setPen(_pen("white", width, cosmetic=True, dashed=dashed))
+        item.setZValue(z)
+        return item
+
+    def _button(self, text, tip, fn, w=40, h=32, glyph=False):
+        b = QToolButton(self)
+        b.setText(text)
+        b.setToolTip(tip)
+        b.setFixedSize(w, h)
+        if glyph:
+            f = b.font()
+            f.setPointSizeF(f.pointSizeF() + 4)
+            f.setBold(True)
+            b.setFont(f)
+        b.clicked.connect(fn)
+        self._buttons.append(b)
+        return b
+
+    def restyle_chrome(self):
+        css = _chrome_css(self)
+        for b in self._buttons:
+            b.setStyleSheet(css + "QToolButton{padding:0}")
+        self.compass.update()
+
+    def look(self):
+        return "dark" if style.is_dark(self) else "light"
+
+    def apply_look(self):
+        lk = LOOKS[self.look()]
+        self.setBackgroundBrush(QColor(lk["bg"]))
+        if self.roads is not None:
+            self.roads.restyle(self.look())
+            self.roads.rescale(self.scale_now())
+        for item, key in ((self._casing, "halo"), (self._line, "route"),
+                          (self._app_casing, "halo"), (self._app_line, "app")):
+            pen = item.pen()
+            pen.setColor(QColor(lk[key]))
+            item.setPen(pen)
+        self.viewport().update()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
+            self.restyle_chrome()
+            self.apply_look()
+
+    # ------------------------------------------------------------ loading
+    def load(self, data):
+        sc = self.scene()
+        keep = (self._casing, self._line, self._app_casing, self._app_line)
+        for it in keep:
+            if it.scene() is sc:
+                sc.removeItem(it)
+        sc.clear()
+        self._signal_items, self._app_ends, self._route_ends = [], [], []
+        self.route = None
+        self._route_scene = None
+        self.data = data
+        pad = max(data.hi - data.lo) * 3 + 2000
+        sc.setSceneRect(QRectF(data.to_scene(data.lo[0] - pad, data.hi[1] + pad),
+                               data.to_scene(data.hi[0] + pad, data.lo[1] - pad)))
+        self.roads = _Roads(data, sc)
+        for X, Y in data.signals_disp():
+            dot = _Dot()
+            dot.setPos(data.to_scene(X, Y))
+            sc.addItem(dot)
+            self._signal_items.append(dot)
+        for it in keep:
+            sc.addItem(it)
+        self.apply_look()
+        self.set_app_route(self.app_edges)
+        self._draw_route()
+        self.fit()
+
+    # ------------------------------------------------------------ routes
+    def set_app_route(self, edges):
+        """Draw the app's own route (edge ids; unknown ones skipped), dashed."""
+        self.app_edges = list(edges) if edges else None
+        path = QPainterPath()
+        runs = self.data.edge_runs(self.app_edges) if self.data is not None and self.app_edges else []
+        for run in runs:
+            _polyline(path, self.data, run)
+        self._app_casing.setPath(path)
+        self._app_line.setPath(path)
+        for it in self._app_ends:
+            if it.scene() is not None:
+                self.scene().removeItem(it)
+        self._app_ends = self._end_dots(runs[0][0], runs[-1][-1], "The app's route") if runs else []
+        self._show_ends()
+
+    def _end_dots(self, first, last, what):
+        dots = []
+        for (X, Y), kind in ((last, "end"), (first, "start")):
+            dot = _Dot(PIN_COLOR[kind], 5)
+            dot.setZValue(9)
+            dot.setToolTip(f"{what} {'starts' if kind == 'start' else 'ends'} here")
+            dot.setPos(self.data.to_scene(X, Y))
+            self.scene().addItem(dot)
+            dots.append(dot)
+        return dots
+
+    def app_route_shown(self):
+        return not self._app_line.path().isEmpty()
+
+    def set_route(self, route):
+        self.route = route
+        self._draw_route()
+
+    def _draw_route(self):
+        path = QPainterPath()
+        self._route_scene = None
+        disp = self.data.route_disp(self.route) if self.data is not None else None
+        if disp is not None and len(disp) >= 2:
+            _polyline(path, self.data, disp)
+            self._route_scene = np.column_stack([disp[:, 0] - self.data.origin[0],
+                                                 -(disp[:, 1] - self.data.origin[1])])
+        self._casing.setPath(path)
+        self._line.setPath(path)
+        for it in self._route_ends:
+            if it.scene() is not None:
+                self.scene().removeItem(it)
+        self._route_ends = self._end_dots(disp[0], disp[-1], "Your route") if self._route_scene is not None else []
+        self._show_ends()
+
+    def _show_ends(self):
+        custom = self._route_scene is not None
+        for it in self._app_ends:
+            it.setVisible(not custom and self._app_ends_wanted())
+        for it in self._route_ends:
+            it.setVisible(self._route_ends_wanted())
+
+    def _app_ends_wanted(self):
+        return True
+
+    def _route_ends_wanted(self):
+        return True
+
+    # ------------------------------------------------------------ view
+    def scale_now(self):
+        """Screen pixels per scene metre (rotation-free)."""
+        t = self.transform()
+        return math.hypot(t.m11(), t.m12())
+
+    def angle(self):
+        """The map's turn on screen, degrees clockwise (0 = north up)."""
+        t = self.transform()
+        return math.degrees(math.atan2(t.m12(), t.m11()))
+
+    def metres_per_pixel(self):
+        """Ground metres per screen pixel at the view centre."""
+        s = self.scale_now()
+        return (1.0 / s) / (self.data.k if self.data else 1.0) if s else 1.0
+
+    def fit(self):
+        if self.data is None:
+            return
+        d = self.data
+        r = QRectF(d.to_scene(d.lo[0], d.hi[1]), d.to_scene(d.hi[0], d.lo[1]))
+        m = max(r.width(), r.height()) * 0.05
+        self.fitInView(r.adjusted(-m, -m, m, m), Qt.AspectRatioMode.KeepAspectRatio)
+        self.moved_by_user = False
+        self._view_changed()
+
+    def _keep(self, anchor, before):
+        """Shift the view so scene point `before` is back under viewport point `anchor`."""
+        d = self.mapToScene(anchor) - before
+        self.translate(d.x(), d.y())
+
+    def zoom_by(self, f, anchor=None):
+        anchor = anchor if anchor is not None else self.viewport().rect().center()
+        before = self.mapToScene(anchor)
+        if not 1e-3 < self.scale_now() * f < 400:
+            return
+        self.scale(f, f)
+        self._keep(anchor, before)
+        self.moved_by_user = True
+        self._view_changed()
+
+    def rotate_by(self, deg, anchor=None):
+        anchor = anchor if anchor is not None else self.viewport().rect().center()
+        before = self.mapToScene(anchor)
+        self.rotate(deg)
+        self._keep(anchor, before)
+        self.moved_by_user = True
+        self._view_changed()
+
+    def set_angle(self, deg):
+        self.rotate_by(deg - self.angle())
+
+    def north_up(self):
+        self.set_angle(0.0)
+
+    def pan(self, frm, to):
+        d = self.mapToScene(to) - self.mapToScene(frm)
+        self.translate(d.x(), d.y())
+        self.moved_by_user = True
+        self._view_changed()
+
+    def _view_changed(self):
+        if self.roads is not None:
+            self.roads.rescale(self.scale_now())
+        mpp = 1.0 / max(self.scale_now(), 1e-9)
+        r = 4.5 if mpp < 1.5 else 3.5 if mpp < 4 else 2.6     # signals stay small on a zoomed-out map
+        for dot in self._signal_items:
+            dot.set_radius(r)
+        self.compass.update()
+        self.viewport().update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.data is not None and not self.moved_by_user:
+            self.fit()
+        self.place_overlays()
+
+    def place_overlays(self):
+        pass
+
+    # ------------------------------------------------------------ mouse
+    def wheelEvent(self, e):
+        delta = e.angleDelta().y() or e.angleDelta().x() or e.pixelDelta().y()
+        if delta:
+            if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.rotate_by(delta / 120 * 10)
+            else:
+                self.zoom_by(math.pow(1.0015, delta), e.position().toPoint())
+        e.accept()
+
+    def mousePressEvent(self, e):
+        pos = e.position().toPoint()
+        if e.button() == Qt.MouseButton.RightButton:
+            self._turn = {"pos": pos, "last": pos, "moved": False, "global": e.globalPosition().toPoint()}
+        elif e.button() == Qt.MouseButton.LeftButton:
+            self._drag = {"pos": pos, "moved": False}
+        else:
+            return super().mousePressEvent(e)
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        pos = e.position().toPoint()
+        if self._turn is not None:
+            self._turn_to(pos)
+        elif self._drag is not None:
+            d = self._drag
+            if not d["moved"] and (pos - d["pos"]).manhattanLength() > 3:
+                d["moved"] = True
+                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            if d["moved"]:
+                self.pan(d["pos"], pos)
+                d["pos"] = pos
+        else:
+            return super().mouseMoveEvent(e)
+        e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.RightButton and self._turn is not None:
+            t, self._turn = self._turn, None
+            if not t["moved"]:
+                self.right_click(t["pos"], t["global"])
+        elif e.button() == Qt.MouseButton.LeftButton and self._drag is not None:
+            self._drag = None
+            self.viewport().unsetCursor()
+        else:
+            return super().mouseReleaseEvent(e)
+        e.accept()
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.activated.emit()
+        e.accept()
+
+    def _turn_to(self, pos):
+        t = self._turn
+        if not t["moved"] and (pos - t["pos"]).manhattanLength() > 4:
+            t["moved"] = True
+        if not t["moved"]:
+            return
+        c = QPointF(self.viewport().rect().center())
+        a0 = math.atan2(t["last"].y() - c.y(), t["last"].x() - c.x())
+        a1 = math.atan2(pos.y() - c.y(), pos.x() - c.x())
+        step = (math.degrees(a1 - a0) + 180) % 360 - 180
+        self.rotate_by(step)
+        t["last"] = pos
+
+    def right_click(self, pos, global_pos):
+        pass
+
+    # ------------------------------------------------------------ painting
+    def draw_scale(self, p, x, y):
+        """A scale bar whose left end is at (x, y), in viewport pixels."""
+        mpp = self.metres_per_pixel()
+        bar_m = next((m for m in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000)
+                      if m / mpp >= 70), 10000)
+        px = bar_m / mpp
+        if LOOKS[self.look()]["dark_map"]:
+            fg, halo = QColor("white"), QColor(0, 0, 0, 170)
+        else:
+            fg, halo = QColor("#1F2937"), QColor(255, 255, 255, 210)
+        p.setPen(QPen(halo, 6))
+        p.drawLine(QPointF(x, y), QPointF(x + px, y))
+        p.setPen(QPen(fg, 3))
+        p.drawLine(QPointF(x, y), QPointF(x + px, y))
+        label = f"{bar_m // 1000} km" if bar_m >= 1000 else f"{bar_m} m"
+        path = QPainterPath()
+        path.addText(x, y - 8, p.font(), label)
+        p.setPen(QPen(halo, 3))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(fg)
+        p.drawPath(path)
+
+
+# --------------------------------------------------------------------------- #
+# The map window's view
+# --------------------------------------------------------------------------- #
+class MapView(_Canvas):
+    """The map window's view. mode 'track' | 'route'.
+
+    In route mode the first click places the start, the next the end; after that a
+    drag on the route line adds a stop there, and a right-click offers the rest. A
+    click needs only to be near a road: each pin goes to whichever carriageway or
+    direction of the clicked road gives the shortest route, shown by its arrow."""
+    routeChanged = Signal(object)          # EgoRoute, or None when it has no route
+    message = Signal(str)                  # a problem to show ('' clears it)
+    underlayChanged = Signal(str)
+    CLICK_PX = 24                          # how near a road a click must be, in pixels
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self.mode = "track"
         self.underlay = "none"
         self.tool = None                   # 'via' while "Add stop" waits for its click
         self.hint = ""
         self.pins = []
-        self.route = None
-        self.app_edges = None
         self._undo = []
-        self._road_items = []
-        self._signal_items = []
         self._tile_items = {}
-        self._route_scene = None
-        self._drag = None
         self._bridge = _TileBridge()
         self._bridge.ready.connect(self._tile_ready)
         self._cache = tiles.TileCache(lambda *a: self._bridge.ready.emit(*a))
@@ -367,26 +931,16 @@ class MapView(QGraphicsView):
         self._tile_timer.timeout.connect(self._update_tiles)
         self._live = QTimer(self, singleShot=True, interval=60)
         self._live.timeout.connect(lambda: self._reroute(quiet=True))
-        self._casing = self._path_item("white", 9, 5)
-        self._line = self._path_item(ROUTE_COLOR, 5, 6)
-        self._app_casing = self._path_item("white", 7, 3.5)
-        self._app_line = self._path_item(APP_ROUTE_COLOR, 4, 4, Qt.PenStyle.DashLine)
-        for b, txt, f, tip in (("zin", "+", 1.6, "Zoom in"), ("zout", "−", 1 / 1.6, "Zoom out")):
-            btn = QToolButton(self)
-            btn.setText(txt)
-            btn.setToolTip(tip)
-            btn.setFixedSize(40, 32)
-            btn.setStyleSheet(_ON_MAP_CSS + "QToolButton{font-weight:bold;padding:0}")
-            btn.clicked.connect(lambda _=False, f=f: self.zoom_by(f))
-            setattr(self, "_" + b, btn)
-        self._fit_btn = QToolButton(self)
-        self._fit_btn.setText("Fit")
-        self._fit_btn.setToolTip("Show the whole map")
-        self._fit_btn.setStyleSheet(_ON_MAP_CSS)
+        self._zin = self._button("+", "Zoom in", lambda: self.zoom_by(1.6), glyph=True)
+        self._zout = self._button("−", "Zoom out", lambda: self.zoom_by(1 / 1.6), glyph=True)
+        self._fit_btn = self._button("Fit", "Show the whole map", self.fit)
+        self._rot_l = self._button("↺", "Turn the map left (Shift+scroll or right-drag also turns it)",
+                                   lambda: self.rotate_by(-15), glyph=True)
+        self._rot_r = self._button("↻", "Turn the map right", lambda: self.rotate_by(15), glyph=True)
         self._btn_w = max(40, self._fit_btn.sizeHint().width())
-        for b in (self._fit_btn, self._zin, self._zout):
+        for b in self._buttons:
             b.setFixedSize(self._btn_w, 32)
-        self._fit_btn.clicked.connect(self.fit)
+        self.compass.setFixedSize(self._btn_w, self._btn_w)
         self._under_box = QWidget(self)
         ul = QHBoxLayout(self._under_box)
         ul.setContentsMargins(0, 0, 0, 0)
@@ -394,124 +948,42 @@ class MapView(QGraphicsView):
         self._under_group = QButtonGroup(self)
         for key, text in UNDERLAYS:
             b = QToolButton(checkable=True, text=text)
-            b.setStyleSheet(_ON_MAP_CSS)
             b.setProperty("under", key)
             b.setChecked(key == "none")
             self._under_group.addButton(b)
             ul.addWidget(b)
         self._under_group.buttonClicked.connect(lambda b: self.set_underlay(b.property("under")))
         self.legend = _Legend(self)
-        self.legend.setObjectName("legend")
-        self.legend.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.legend.setStyleSheet("QWidget#legend{background:rgba(255,255,255,225);border:1px solid #C9CDD3;"
-                                  "border-radius:6px} QLabel{color:#111827;background:transparent}")
-        self.legend.grid.setContentsMargins(8, 5, 10, 5)
-        self._app_ends = []
+        self.restyle_chrome()
 
-    @staticmethod
-    def _path_item(color, width, z, style_=Qt.PenStyle.SolidLine):
-        item = QGraphicsPathItem()
-        pen = QPen(QColor(color), width, style_, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        pen.setCosmetic(True)
-        if style_ == Qt.PenStyle.DashLine:
-            pen.setDashPattern([2.2, 1.6])
-            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-        item.setPen(pen)
-        item.setZValue(z)
-        return item
+    def restyle_chrome(self):
+        super().restyle_chrome()
+        css = _chrome_css(self)
+        for b in self._under_group.buttons():
+            b.setStyleSheet(css)
+        self.legend.restyle(LOOKS[self.look()])
+
+    def look(self):
+        return self.underlay if getattr(self, "underlay", "none") != "none" else super().look()
+
+    def apply_look(self):
+        super().apply_look()
+        if hasattr(self, "legend"):
+            self.legend.restyle(LOOKS[self.look()])
 
     # ------------------------------------------------------------ loading
     def load(self, data):
-        sc = self.scene()
-        for it in (self._casing, self._line, self._app_casing, self._app_line):
-            if it.scene() is sc:
-                sc.removeItem(it)
-        sc.clear()
-        self._app_ends = []
         self._tile_items.clear()
-        self._road_items, self._signal_items, self.pins = [], [], []
+        self.pins = []
         self._undo = []
-        self.route = None
-        self.data = data
-        pad = max(data.hi - data.lo) * 3 + 2000
-        a = data.to_scene(data.lo[0] - pad, data.hi[1] + pad)
-        b = data.to_scene(data.hi[0] + pad, data.lo[1] - pad)
-        sc.setSceneRect(QRectF(a, b))
-        by_color = {}
-        for lane in data.lanes:
-            typ, pts = lane[0], lane[1]
-            if typ == "sumo":
-                _polyline(by_color.setdefault(("sumo", lane[2]), QPainterPath()), data, pts)
-            else:
-                _polygon(by_color.setdefault(LANE_FILL.get(typ, "#50545B"), QPainterPath()), data, pts)
-        for key, path in by_color.items():
-            path.setFillRule(Qt.FillRule.WindingFill)   # lanes overlap at junctions
-            item = QGraphicsPathItem(path)
-            if isinstance(key, tuple):
-                item.setPen(QPen(QColor("#50545B"), 3.3 * key[1], Qt.PenStyle.SolidLine,
-                                 Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin))
-                item.setBrush(Qt.BrushStyle.NoBrush)
-            else:
-                pen = QPen(QColor(key), 1.0)
-                pen.setCosmetic(True)               # keeps thin roads visible when zoomed out
-                item.setPen(pen)
-                item.setBrush(QColor(key))
-            item.setZValue(1)
-            sc.addItem(item)
-            self._road_items.append(item)
-        if data.roads is not None and data.network is not None:
-            path = QPainterPath()
-            for arr in data.edges_disp().values():
-                if len(arr) >= 2:
-                    _polyline(path, data, arr)
-            item = QGraphicsPathItem(path)
-            pen = QPen(QColor("#50545B"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                       Qt.PenJoinStyle.RoundJoin)
-            pen.setCosmetic(True)                   # a minimum road width at any zoom
-            item.setPen(pen)
-            item.setZValue(0.9)
-            sc.addItem(item)
-            self._road_items.append(item)
-        marks = {}
-        for color, pts in data.marks:
-            _polyline(marks.setdefault(color, QPainterPath()), data, pts)
-        for color, path in marks.items():
-            item = QGraphicsPathItem(path)
-            item.setPen(QPen(QColor(MARK[color]), 0.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-            item.setZValue(2)
-            sc.addItem(item)
-            self._road_items.append(item)
-        if data.crosswalks:
-            path = QPainterPath()
-            for pts in data.crosswalks:
-                _polygon(path, data, pts)
-            path.setFillRule(Qt.FillRule.WindingFill)
-            item = QGraphicsPathItem(path)
-            item.setPen(QPen(QColor(255, 255, 255, 200), 0.15))
-            item.setBrush(QColor(255, 255, 255, 110))
-            item.setZValue(3)
-            sc.addItem(item)
-            self._road_items.append(item)
-        for X, Y in data.signals_disp():
-            dot = _Dot()
-            dot.setPos(data.to_scene(X, Y))
-            sc.addItem(dot)
-            self._signal_items.append(dot)
-        for it in (self._app_casing, self._app_line, self._casing, self._line):
-            sc.addItem(it)
+        super().load(data)
         for b in self._under_group.buttons():
             geo_ok = b.property("under") == "none" or data.geo
             b.setEnabled(geo_ok)
             b.setToolTip("" if geo_ok else "This map is not geo-referenced (or pyproj is missing), "
                                            "so no street map or satellite image can be lined up.")
-        if not data.geo and self.underlay != "none":
-            self.set_underlay("none")
-        else:
-            self.set_underlay(self.underlay)
-        self.set_app_route(self.app_edges)
-        self._draw_route()
+        self.set_underlay(self.underlay if data.geo else "none")
         self.set_mode(self.mode)
-        self.fit()
 
     # ------------------------------------------------------------ public
     def set_mode(self, mode):
@@ -520,6 +992,7 @@ class MapView(QGraphicsView):
             p.setVisible(mode == "route")
         if mode != "route":
             self.tool = None
+        self._show_ends()
         self._update_cursor(None)
         self.viewport().update()
 
@@ -538,59 +1011,39 @@ class MapView(QGraphicsView):
         self.underlay = name
         for b in self._under_group.buttons():
             b.setChecked(b.property("under") == name)
-        for it in self._road_items:
-            it.setOpacity(ROAD_OPACITY.get(name, 1.0))
         for it in self._tile_items.values():
             it.setVisible(name != "none" and it.data(0) == name)
+        self.apply_look()
         self._cache.cancel_all()
         self._tile_timer.start()
-        self.viewport().update()
         self.underlayChanged.emit(name)
         return True
 
-    def set_app_route(self, edges):
-        """Draw the app's own route (edge ids; unknown ones skipped), dashed."""
-        self.app_edges = list(edges) if edges else None
-        path = QPainterPath()
-        if self.data is not None and self.app_edges:
-            for run in self.data.edge_runs(self.app_edges):
-                _polyline(path, self.data, run)
-        self._app_casing.setPath(path)
-        self._app_line.setPath(path)
-        for it in self._app_ends:
-            if it.scene() is not None:
-                self.scene().removeItem(it)
-        self._app_ends = []
-        runs = self.data.edge_runs(self.app_edges) if self.data is not None and self.app_edges else []
-        if runs:
-            for (X, Y), kind in ((runs[-1][-1], "end"), (runs[0][0], "start")):
-                dot = _Dot(PIN_COLOR[kind], 5)
-                dot.setZValue(9)
-                dot.setToolTip(f"The app's route {'starts' if kind == 'start' else 'ends'} here")
-                dot.setPos(self.data.to_scene(X, Y))
-                self.scene().addItem(dot)
-                self._app_ends.append(dot)
-        self._show_app_ends()
+    def _app_ends_wanted(self):
+        return not self.pins
 
-    def _show_app_ends(self):
-        for it in self._app_ends:
-            it.setVisible(not self.pins)
-
-    def app_route_shown(self):
-        return not self._app_line.path().isEmpty()
+    def _route_ends_wanted(self):
+        return self.mode != "route"
 
     def set_route(self, route):
         """Show `route` (EgoRoute or None) and take its pins for editing."""
         self._set_pins(route.pins if route is not None else [])
-        self.route = route
-        self._draw_route()
+        super().set_route(route)
+
+    def _ordered(self):
+        return ([p for p in self.pins if p.kind == "start"] + [p for p in self.pins if p.kind == "via"]
+                + [p for p in self.pins if p.kind == "end"])
 
     def pin_dicts(self):
-        """The pins in driving order: start, stops, end."""
-        order = ([p for p in self.pins if p.kind == "start"] + [p for p in self.pins if p.kind == "via"]
-                 + [p for p in self.pins if p.kind == "end"])
-        return [{"kind": p.kind, "edge": p.edge, "x": round(p.net_xy[0], 2), "y": round(p.net_xy[1], 2)}
-                for p in order]
+        """The pins in driving order: start, stops, end. A pin still free to change
+        carriageway carries its click as cx, cy."""
+        out = []
+        for p in self._ordered():
+            d = {"kind": p.kind, "edge": p.edge, "x": round(p.net_xy[0], 2), "y": round(p.net_xy[1], 2)}
+            if p.click is not None:
+                d["cx"], d["cy"] = round(p.click[0], 2), round(p.click[1], 2)
+            out.append(d)
+        return out
 
     def has(self, kind):
         return any(p.kind == kind for p in self.pins)
@@ -606,9 +1059,13 @@ class MapView(QGraphicsView):
         return "via" if self.tool == "via" else None
 
     def place_on_edge(self, kind, edge, frac=0.5):
-        """Put a pin on `edge` at fraction `frac` of its length (as a click would)."""
+        """Click the middle of `edge` at fraction `frac` of its length to place a pin."""
         x, y = self.data.network.point_along(edge, frac)
         self._place(kind, self.data.to_scene(*self.data.net_to_disp(x, y)))
+
+    def click_radius(self):
+        """Metres around a click in which roads count as clicked."""
+        return min(150.0, max(25.0, self.CLICK_PX * self.metres_per_pixel()))
 
     def clear_vias(self):
         self._push_undo()
@@ -653,33 +1110,26 @@ class MapView(QGraphicsView):
         self._reroute()
         return exact
 
-    def fit(self):
-        if self.data is None:
-            return
-        d = self.data
-        a, b = d.to_scene(d.lo[0], d.hi[1]), d.to_scene(d.hi[0], d.lo[1])
-        r = QRectF(a, b)
-        m = max(r.width(), r.height()) * 0.05
-        self.fitInView(r.adjusted(-m, -m, m, m), Qt.AspectRatioMode.KeepAspectRatio)
-        self._tile_timer.start()
+    def opposite(self, pin):
+        """The other direction of the road under `pin` (a candidate dict), or None."""
+        net = self.data.network
+        return net.opposite(net.project(pin.edge, *pin.net_xy), max(30.0, self.click_radius()))
 
-    def zoom_by(self, f, anchor=None):
-        anchor = anchor if anchor is not None else self.viewport().rect().center()
-        before = self.mapToScene(anchor)
-        s = self.transform().m11() * f
-        if not 1e-3 < s < 400:
-            return
-        self.scale(f, f)
-        after = self.mapToScene(anchor)
-        d = after - before
-        self.translate(d.x(), d.y())
-        self._tile_timer.start()
-        self.viewport().update()
+    def flip_pin(self, pin):
+        """Drive the other way at `pin`; it then keeps that direction. False on a one-way road."""
+        opp = self.opposite(pin)
+        if opp is None:
+            return False
+        self._push_undo()
+        pin.click = None
+        self._move_pin(pin, opp["edge"], (opp["x"], opp["y"]))
+        self._reroute()
+        return True
 
-    def metres_per_pixel(self):
-        """Ground metres per screen pixel at the view centre."""
-        s = self.transform().m11()
-        return (1.0 / s) / (self.data.k if self.data else 1.0) if s else 1.0
+    def _view_changed(self):
+        super()._view_changed()
+        if hasattr(self, "_tile_timer"):
+            self._tile_timer.start()
 
     # ------------------------------------------------------------ pins
     def _push_undo(self):
@@ -692,19 +1142,35 @@ class MapView(QGraphicsView):
         self.pins = []
         if self.data is not None:
             for d in dicts or []:
-                self._add_pin(d["kind"], d.get("edge"), (d["x"], d["y"]))
+                click = (d["cx"], d["cy"]) if d.get("cx") is not None else None
+                self._add_pin(d["kind"], d.get("edge"), (d["x"], d["y"]), click=click)
         self._number()
 
-    def _add_pin(self, kind, edge, net_xy, index=None):
+    def _add_pin(self, kind, edge, net_xy, index=None, click=None):
         pin = _Pin(kind)
-        pin.edge = edge
-        pin.net_xy = tuple(net_xy)
-        pin.setPos(self.data.to_scene(*self.data.net_to_disp(*net_xy)))
+        pin.click = click
         pin.setVisible(self.mode == "route")
         self.scene().addItem(pin)
+        self._move_pin(pin, edge, net_xy)
         self.pins.insert(len(self.pins) if index is None else index, pin)
         self._number()
         return pin
+
+    def _move_pin(self, pin, edge, net_xy):
+        pin.edge, pin.net_xy = edge, (float(net_xy[0]), float(net_xy[1]))
+        pin.setPos(self.data.to_scene(*self.data.net_to_disp(*pin.net_xy)))
+        net = self.data.network
+        pin.heading = pin.dir_scene = None
+        if net is not None and edge in net.edges:
+            k = net.project(edge, *pin.net_xy)
+            pin.heading = (k["hx"], k["hy"])
+            x, y = pin.net_xy
+            a = self.data.to_scene(*self.data.net_to_disp(x, y))
+            b = self.data.to_scene(*self.data.net_to_disp(x + k["hx"] * 5, y + k["hy"] * 5))
+            v = b - a
+            n = math.hypot(v.x(), v.y())
+            pin.dir_scene = QPointF(v.x() / n, v.y() / n) if n > 1e-12 else None
+        pin.update()
 
     def _drop(self, pin):
         if pin in self.pins:
@@ -716,15 +1182,20 @@ class MapView(QGraphicsView):
         for i, p in enumerate([p for p in self.pins if p.kind == "via"], 1):
             p.number = i
             p.update()
-        self._show_app_ends()
+        self._show_ends()
 
-    def _snap_scene(self, scene_pt):
+    def _net_at(self, scene_pt):
+        X, Y = self.data.from_scene(scene_pt)
+        return self.data.disp_to_net(X, Y)
+
+    def _nearest(self, scene_pt):
+        """(nearest candidate dict, click network x/y) for a click, or (None, xy)."""
         net = self.data.network if self.data else None
         if net is None:
-            return None
-        X, Y = self.data.from_scene(scene_pt)
-        x, y = self.data.disp_to_net(X, Y)
-        return net.snap(x, y)
+            return None, None
+        x, y = self._net_at(scene_pt)
+        cands = net.candidates(x, y, self.click_radius())
+        return (cands[0] if cands else None), (x, y)
 
     def _via_slot(self, scene_pt):
         """Index in self.pins for a new stop at scene_pt, so stops stay in driving order."""
@@ -736,7 +1207,7 @@ class MapView(QGraphicsView):
             after = [v for v in vias if (self._route_index(v.pos()) or 0) > k]
             return self.pins.index(after[0]) if after else self.pins.index(vias[-1]) + 1
         # off the line: the slot that adds the least straight-line detour
-        chain = ([p for p in self.pins if p.kind == "start"] + vias + [p for p in self.pins if p.kind == "end"])
+        chain = self._ordered()
         pts = [(q.pos().x(), q.pos().y()) for q in chain]
         x, y = scene_pt.x(), scene_pt.y()
         best = min(range(1, len(pts)), key=lambda i: math.dist(pts[i - 1], (x, y)) + math.dist((x, y), pts[i])
@@ -745,24 +1216,35 @@ class MapView(QGraphicsView):
         return self.pins.index(ref) if ref.kind == "via" else self.pins.index(vias[-1]) + 1
 
     def _place(self, kind, scene_pt, push=True):
-        hit = self._snap_scene(scene_pt)
-        if hit is None:
+        k, click = self._nearest(scene_pt)
+        if k is None:
             return None
-        eid, (px, py), _d = hit
         if push:
             self._push_undo()
         if kind in ("start", "end"):
             for p in [p for p in self.pins if p.kind == kind]:
                 self._drop(p)
-            pin = self._add_pin(kind, eid, (px, py))
+            pin = self._add_pin(kind, k["edge"], (k["x"], k["y"]), click=click)
         else:
-            pin = self._add_pin("via", eid, (px, py), self._via_slot(scene_pt))
+            pin = self._add_pin("via", k["edge"], (k["x"], k["y"]), self._via_slot(scene_pt), click=click)
             self.tool = None
         self._reroute()
         return pin
 
+    def _resolve_pins(self):
+        """Move the free pins to the carriageways that route best; False if none routes."""
+        net = self.data.network if self.data else None
+        if net is None or not self.pins:
+            return True
+        resolved, ok = net.resolve(self.pin_dicts(), self.click_radius())
+        for pin, d in zip(self._ordered(), resolved):
+            if (d["edge"], d["x"], d["y"]) != (pin.edge, round(pin.net_xy[0], 2), round(pin.net_xy[1], 2)):
+                self._move_pin(pin, d["edge"], (d["x"], d["y"]))
+        return ok
+
     def _reroute(self, quiet=False):
         net = self.data.network if self.data else None
+        ok = self._resolve_pins()
         if net is None:
             self.route = None
             self.message.emit("This map has no SUMO network here, so no route can be drawn on it.")
@@ -771,27 +1253,18 @@ class MapView(QGraphicsView):
             self.message.emit("")
         else:
             try:
+                if not ok:
+                    raise routing.RouteError("no combination routes")
                 self.route = net.make_route(self.data.name, self.pin_dicts())
                 self.message.emit("")
             except routing.RouteError:
                 self.route = None
-                self.message.emit("No drivable path through those points (a one-way street or a "
-                                  "dead end?). Move a pin, or press Undo.")
+                self.message.emit("No drivable path through those points, in either direction of "
+                                  "any road there. Move a pin, or press Undo.")
         self._draw_route()
         if not quiet:
             self.routeChanged.emit(self.route)
         self._update_cursor(None)
-
-    def _draw_route(self):
-        path = QPainterPath()
-        self._route_scene = None
-        disp = self.data.route_disp(self.route) if self.data is not None else None
-        if disp is not None and len(disp) >= 2:
-            _polyline(path, self.data, disp)
-            self._route_scene = np.column_stack([disp[:, 0] - self.data.origin[0],
-                                                 -(disp[:, 1] - self.data.origin[1])])
-        self._casing.setPath(path)
-        self._line.setPath(path)
 
     def _route_dist(self, scene_pt):
         """(distance in scene units, segment index) from scene_pt to the route line."""
@@ -814,12 +1287,12 @@ class MapView(QGraphicsView):
 
     def _near_route(self, scene_pt, px=9):
         dist, _i = self._route_dist(scene_pt)
-        return dist is not None and dist * self.transform().m11() <= px
+        return dist is not None and dist * self.scale_now() <= px
 
     # ------------------------------------------------------------ events
     def _update_cursor(self, pos):
         C = Qt.CursorShape
-        if self._drag is not None:
+        if self._drag is not None and self._drag.get("moved"):
             shape = C.ClosedHandCursor
         elif self.mode != "route":
             shape = C.ArrowCursor
@@ -835,21 +1308,10 @@ class MapView(QGraphicsView):
                 shape = C.ArrowCursor
         self.viewport().setCursor(shape)
 
-    def wheelEvent(self, e):
-        delta = e.angleDelta().y() or e.pixelDelta().y()
-        if delta:
-            self.zoom_by(math.pow(1.0015, delta), e.position().toPoint())
-        e.accept()
-
     def mousePressEvent(self, e):
-        pos = e.position().toPoint()
-        if e.button() == Qt.MouseButton.RightButton:
-            if self.mode == "route" and self.data is not None and self.data.network is not None:
-                self._context_menu(pos, e.globalPosition().toPoint())
-            e.accept()
-            return
         if e.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(e)
+        pos = e.position().toPoint()
         pin = self._pin_at(pos) if self.mode == "route" else None
         line = (pin is None and self.mode == "route" and self.next_action() is None
                 and self._near_route(self.mapToScene(pos)))
@@ -860,8 +1322,9 @@ class MapView(QGraphicsView):
     def mouseMoveEvent(self, e):
         pos = e.position().toPoint()
         d = self._drag
-        if d is None:
-            self._update_cursor(pos)
+        if self._turn is not None or d is None:
+            if d is None and self._turn is None:
+                self._update_cursor(pos)
             return super().mouseMoveEvent(e)
         delta = pos - d["pos"]
         if not d["moved"] and abs(delta.x()) + abs(delta.y()) > 3:
@@ -870,26 +1333,28 @@ class MapView(QGraphicsView):
                 self._push_undo()
                 d["pushed"] = True
             if d["line"]:
-                hit = self._snap_scene(self.mapToScene(d["pos"]))
-                if hit is not None:
-                    d["pin"] = self._add_pin("via", hit[0], hit[1], self._via_slot(self.mapToScene(d["pos"])))
+                k, click = self._nearest(self.mapToScene(d["pos"]))
+                if k is not None:
+                    d["pin"] = self._add_pin("via", k["edge"], (k["x"], k["y"]),
+                                             self._via_slot(self.mapToScene(d["pos"])), click=click)
         if not d["moved"]:
             return
         if d["pin"] is not None:
-            hit = self._snap_scene(self.mapToScene(pos))
-            if hit is not None:
-                eid, (px, py), _ = hit
-                d["pin"].edge, d["pin"].net_xy = eid, (px, py)
-                d["pin"].setPos(self.data.to_scene(*self.data.net_to_disp(px, py)))
+            k, click = self._nearest(self.mapToScene(pos))
+            if k is not None:
+                d["pin"].click = click
+                self._move_pin(d["pin"], k["edge"], (k["x"], k["y"]))
+                self._resolve_pins()
                 self._live.start()
         elif not d["line"]:
-            s = self.transform().m11()
-            self.translate(delta.x() / s, delta.y() / s)
+            self.pan(d["pos"], pos)
             d["pos"] = pos
-            self._tile_timer.start()
+        self._update_cursor(pos)
         e.accept()
 
     def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton:
+            return super().mouseReleaseEvent(e)
         d, self._drag = self._drag, None
         if d is None:
             return super().mouseReleaseEvent(e)
@@ -901,32 +1366,38 @@ class MapView(QGraphicsView):
         self._update_cursor(e.position().toPoint())
         e.accept()
 
+    def mouseDoubleClickEvent(self, e):
+        e.accept()
+
+    def right_click(self, pos, global_pos):
+        if self.mode == "route" and self.data is not None and self.data.network is not None:
+            self._context_menu(pos, global_pos)
+
     def _context_menu(self, pos, global_pos):
         pin = self._pin_at(pos)
         scene_pt = self.mapToScene(pos)
         menu = QMenu(self)
-        both = self.has("start") and self.has("end")
-        acts = [("Start the route here", lambda: self._place("start", scene_pt), True),
-                ("End the route here", lambda: self._place("end", scene_pt), True),
-                ("Add a stop here", lambda: self._place("via", scene_pt), both)]
-        for text, fn, ok in acts:
+
+        def act(text, fn, ok=True, tip=""):
             a = QAction(text, menu)
             a.setEnabled(ok)
-            if not ok:
-                a.setToolTip("Place the start and the end first.")
+            a.setToolTip(tip)
             a.triggered.connect(fn)
             menu.addAction(a)
         if pin is not None:
-            menu.addSeparator()
             name = {"start": "the start", "end": "the end"}.get(pin.kind, f"stop {pin.number}")
-            a = QAction(f"Remove {name}", menu)
-            a.triggered.connect(lambda: self.remove_pin(pin))
-            menu.addAction(a)
+            two_way = self.opposite(pin) is not None
+            act("Drive the other way here" if two_way else "Drive the other way here (one-way road)",
+                lambda: self.flip_pin(pin), two_way)
+            act(f"Remove {name}", lambda: self.remove_pin(pin))
+            menu.addSeparator()
+        both = self.has("start") and self.has("end")
+        act("Start the route here", lambda: self._place("start", scene_pt))
+        act("End the route here", lambda: self._place("end", scene_pt))
+        act("Add a stop here", lambda: self._place("via", scene_pt), both, "Place the start and the end first.")
         menu.addSeparator()
-        a = QAction("Undo", menu)
-        a.setEnabled(self.can_undo())
-        a.triggered.connect(self.undo)
-        menu.addAction(a)
+        act("Undo", self.undo, self.can_undo())
+        menu.setToolTipsVisible(True)
         menu.exec(global_pos)
 
     def _pin_at(self, pos):
@@ -937,19 +1408,21 @@ class MapView(QGraphicsView):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.place_overlays()
         self._tile_timer.start()
 
     def place_overlays(self):
         w, h = self.viewport().width(), self.viewport().height()
         x = w - self._btn_w - 12
-        self._zin.move(x, h - 112)
-        self._zout.move(x, h - 78)
-        self._fit_btn.move(x, h - 152)
+        y = h - 40                         # clear of the attribution line
+        for b, space in ((self._zout, 4), (self._zin, 12), (self._fit_btn, 12), (self._rot_r, 4),
+                         (self._rot_l, 8), (self.compass, 0)):
+            y -= b.height()
+            b.move(x, y)
+            y -= space
         self._under_box.adjustSize()
         self._under_box.move(w - self._under_box.width() - 10, 10)
         self.legend.adjustSize()
-        self.legend.move(12, h - 48 - self.legend.height())
+        self.legend.move(12, h - 52 - self.legend.height())
 
     def drawForeground(self, p, rect):
         if self.data is None:
@@ -957,37 +1430,22 @@ class MapView(QGraphicsView):
         p.save()
         p.resetTransform()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        mpp = self.metres_per_pixel()
-        bar_m = next((m for m in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000)
-                      if m / mpp >= 70), 10000)
-        px = bar_m / mpp
         h, vw = self.viewport().height(), self.viewport().width()
-        light = self.underlay == "sat"
-        fg, halo = (QColor("white"), QColor(0, 0, 0, 160)) if light else (QColor("#1F2937"), QColor(255, 255, 255, 200))
         f = QFont(self.font())
         p.setFont(f)
         fm = p.fontMetrics()
-        p.setPen(QPen(halo, 6))
-        p.drawLine(QPointF(14, h - 18), QPointF(14 + px, h - 18))
-        p.setPen(QPen(fg, 3))
-        p.drawLine(QPointF(14, h - 18), QPointF(14 + px, h - 18))
-        label = f"{bar_m // 1000} km" if bar_m >= 1000 else f"{bar_m} m"
-        p.setPen(fg)
-        p.drawText(QPointF(14, h - 26), label)
+        self.draw_scale(p, 14, h - 18)
         att = {"none": f"Roads: {os.path.basename(self.data.roads.path)}" if self.data.roads else "Roads: SUMO network",
                "osm": tiles.SOURCES["osm"]["attribution"],
                "sat": tiles.SOURCES["sat"]["attribution"]}[self.underlay]
-        sf = QFont(f)
-        sf.setPointSizeF(max(9.0, f.pointSizeF() - 1))
-        p.setFont(sf)
-        sm = p.fontMetrics()
-        att = sm.elidedText(att, Qt.TextElideMode.ElideMiddle, max(60, int(vw * 0.5)))
-        w = sm.horizontalAdvance(att) + 12
-        p.fillRect(QRectF(vw - w - 4, h - sm.height() - 6, w, sm.height() + 4), QColor(255, 255, 255, 200))
-        p.setPen(QColor("#374151"))
-        p.drawText(QPointF(vw - w + 2, h - 6 - sm.descent()), att)
+        att = fm.elidedText(att, Qt.TextElideMode.ElideMiddle, max(60, int(vw * 0.45)))
+        bg, fg, _border = _chrome(self)
+        w = fm.horizontalAdvance(att) + 12
+        bg.setAlpha(215)
+        p.fillRect(QRectF(vw - w - 4, h - fm.height() - 6, w, fm.height() + 4), bg)
+        p.setPen(_mix(fg, bg, 0.3))
+        p.drawText(QPointF(vw - w + 2, h - 6 - fm.descent()), att)
         if self.hint and self.mode == "route":
-            p.setFont(f)
             room = vw - self._under_box.width() - 40
             text = fm.elidedText(self.hint, Qt.TextElideMode.ElideRight, max(80, room - 24))
             tw = fm.horizontalAdvance(text) + 24
@@ -1006,9 +1464,9 @@ class MapView(QGraphicsView):
         vr = self.mapToScene(self.viewport().rect()).boundingRect()
         X0, Y1 = self.data.from_scene(vr.topLeft())
         X1, Y0 = self.data.from_scene(vr.bottomRight())
-        z = tiles.zoom_for((X1 - X0) / max(1, self.viewport().width()), self.underlay)
+        z = tiles.zoom_for(1.0 / max(self.scale_now(), 1e-9), self.underlay)
         want = tiles.tiles_for(X0, Y0, X1, Y1, z)
-        if len(want) > 120:
+        if len(want) > 160:
             return
         for tx, ty in want:
             key = (self.underlay, z, tx, ty)
@@ -1037,6 +1495,7 @@ class MapView(QGraphicsView):
         item.setZValue(-100 + z)
         item.setData(0, source)
         item.setVisible(source == self.underlay)
+        item.setOpacity(LOOKS[source].get("tiles", 1.0))
         self.scene().addItem(item)
         self._tile_items[key] = item
 
@@ -1049,23 +1508,137 @@ class MapView(QGraphicsView):
                 self.scene().removeItem(self._tile_items.pop(key))
 
 
+# --------------------------------------------------------------------------- #
+# The Run tab's live map
+# --------------------------------------------------------------------------- #
+class _PreviewCanvas(_Canvas):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rot_l = self._button("↺", "Turn the map left", lambda: self.rotate_by(-15), 30, 26, glyph=True)
+        self._rot_r = self._button("↻", "Turn the map right", lambda: self.rotate_by(15), 30, 26, glyph=True)
+        self._fit_btn = self._button("Fit", "Show the whole map, north up", self.fit_north, 30, 26)
+        self.compass.setFixedSize(30, 30)
+        self.legend = _Legend(self, compact=True)
+        self.setToolTip(NAV_TIP + " Double-click opens the map window.")
+        self.restyle_chrome()
+
+    def restyle_chrome(self):
+        super().restyle_chrome()
+        self.legend.restyle(LOOKS[self.look()])
+
+    def apply_look(self):
+        super().apply_look()
+        if hasattr(self, "legend"):
+            self.legend.restyle(LOOKS[self.look()])
+
+    def fit_north(self):
+        self.resetTransform()
+        self.fit()
+
+    def show_legend(self):
+        sig = self.data is not None and len(self.data.signals_disp()) > 0
+        self.legend.show_row("custom", self.route is not None and self._route_scene is not None)
+        self.legend.show_row("app", self.app_route_shown())
+        self.legend.show_row("signal", sig)
+        self.legend.setVisible(self.legend.any_shown())
+        self.place_overlays()
+
+    def place_overlays(self):
+        w, h = self.viewport().width(), self.viewport().height()
+        x = w - 30 - 8
+        self.compass.move(x, 8)
+        for i, b in enumerate((self._rot_l, self._rot_r, self._fit_btn)):
+            b.move(x, 44 + i * 30)
+        self.legend.adjustSize()
+        self.legend.move(8, h - 8 - self.legend.height())
+
+
+class MapPreview(QWidget):
+    """A small, read-only live map for the Run tab's track card: the roads, signals, the
+    app's own route (dashed) and the custom route, with start and end markers.
+
+    Scroll zooms, drag pans, Shift+scroll or right-drag turns the map; the compass turns
+    it north up, the corner buttons turn it or fit it. Double-click emits openRequested.
+    Items are built once per MapData; set_map() with the same data only redraws routes."""
+    openRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.canvas = _PreviewCanvas(self)
+        self.canvas.activated.connect(self.openRequested)
+        self.msg = QLabel()
+        self.msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.msg.setWordWrap(True)
+        self.msg.setMargin(16)
+        self.stack = QStackedLayout(self)
+        self.stack.setContentsMargins(0, 0, 0, 0)
+        self.stack.addWidget(self.canvas)
+        self.stack.addWidget(self.msg)
+        self.setMinimumSize(240, 150)
+        self._restyle_msg()
+        self.set_message("")
+
+    def sizeHint(self):
+        return QSize(520, 260)
+
+    def _restyle_msg(self):
+        bg = QColor(LOOKS[self.canvas.look()]["bg"])
+        self.msg.setStyleSheet(f"QLabel{{background:{bg.name()};color:{style.muted(self).name()}}}")
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
+            self._restyle_msg()
+
+    def set_map(self, data, route=None, app_route=None):
+        """Show `data` (a MapData) with the custom `route` (EgoRoute or None) and the app's
+        own `app_route` (edge ids or None). The view is kept while the map stays the same."""
+        c = self.canvas
+        if data is not c.data:
+            c.app_edges = list(app_route) if app_route else None
+            c.load(data)
+            c.resetTransform()
+            c.fit()
+        elif (list(app_route) if app_route else None) != c.app_edges:
+            c.set_app_route(app_route)
+        c.set_route(route if route is not None and data.network is not None else None)
+        c.show_legend()
+        self.stack.setCurrentWidget(c)
+
+    def set_message(self, text):
+        """Show `text` instead of the map (loading, no road files, ...)."""
+        self.msg.setText(text)
+        self.stack.setCurrentWidget(self.msg)
+
+    def message(self):
+        return self.msg.text() if self.stack.currentWidget() is self.msg else ""
+
+    def has_map(self):
+        return self.stack.currentWidget() is self.canvas and self.canvas.data is not None
+
+    def fit(self):
+        self.canvas.fit()
+
+
+def _scene_poly(data, pts):
+    a = np.asarray(pts, dtype=float)
+    xs, ys = (a[:, 0] - data.origin[0]).tolist(), (data.origin[1] - a[:, 1]).tolist()
+    return QPolygonF([QPointF(x, y) for x, y in zip(xs, ys)])
+
+
 def _polygon(path, data, pts):
-    path.moveTo(data.to_scene(*pts[0]))
-    for q in pts[1:]:
-        path.lineTo(data.to_scene(*q))
+    path.addPolygon(_scene_poly(data, pts))
     path.closeSubpath()
 
 
 def _polyline(path, data, pts):
-    path.moveTo(data.to_scene(*pts[0]))
-    for q in pts[1:]:
-        path.lineTo(data.to_scene(*q))
+    path.addPolygon(_scene_poly(data, pts))
 
 
 # --------------------------------------------------------------------------- #
 # Small widgets
 # --------------------------------------------------------------------------- #
-def _line_icon(color, dashed=False, dot=False, w=28, h=14):
+def _line_icon(color, dashed=False, dot=False, w=28, h=14, halo="white"):
     pm = QPixmap(w * 2, h * 2)
     pm.setDevicePixelRatio(2)
     pm.fill(Qt.GlobalColor.transparent)
@@ -1076,7 +1649,7 @@ def _line_icon(color, dashed=False, dot=False, w=28, h=14):
         p.setBrush(QColor(color))
         p.drawEllipse(QPointF(w / 2, h / 2), 5, 5)
     else:
-        p.setPen(QPen(QColor("white"), 7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setPen(QPen(QColor(halo), 7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.drawLine(QPointF(3, h / 2), QPointF(w - 3, h / 2))
         pen = QPen(QColor(color), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap if dashed else Qt.PenCapStyle.RoundCap)
         if dashed:
@@ -1088,29 +1661,53 @@ def _line_icon(color, dashed=False, dot=False, w=28, h=14):
 
 
 class _Legend(QWidget):
-    def __init__(self, parent=None):
+    """What the lines on the map are. compact: one row, short words."""
+
+    def __init__(self, parent=None, compact=False):
         super().__init__(parent)
+        self.setObjectName("legend")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.grid = QGridLayout(self)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setHorizontalSpacing(8)
+        self.grid.setContentsMargins(8, 4 if compact else 5, 10, 4 if compact else 5)
+        self.grid.setHorizontalSpacing(6 if compact else 8)
         self.grid.setVerticalSpacing(2)
-        self.grid.setColumnStretch(1, 1)
+        self.compact = compact
         self.rows = {}
-        for i, (key, color, dashed, dot, text) in enumerate((
-                ("custom", ROUTE_COLOR, False, False, "Your route"),
-                ("app", APP_ROUTE_COLOR, True, False, "The app's own route"),
-                ("signal", SIGNAL_COLOR, False, True, "Traffic signal"))):
-            icon = QLabel()
-            icon.setPixmap(_line_icon(color, dashed, dot))
-            lab = QLabel(text)
-            lab.setWordWrap(True)
-            self.grid.addWidget(icon, i, 0)
-            self.grid.addWidget(lab, i, 1)
-            self.rows[key] = (icon, lab)
+        self.shown = {}
+        rows = (("custom", "Your route", False, False),
+                ("app", "App's route" if compact else "The app's own route", True, False),
+                ("signal", "Signal" if compact else "Traffic signal", False, True))
+        for i, (key, text, dashed, dot) in enumerate(rows):
+            icon, lab = QLabel(), QLabel(text)
+            if compact:
+                self.grid.addWidget(icon, 0, 2 * i)
+                self.grid.addWidget(lab, 0, 2 * i + 1)
+            else:
+                lab.setWordWrap(True)
+                self.grid.addWidget(icon, i, 0)
+                self.grid.addWidget(lab, i, 1)
+            self.rows[key] = (icon, lab, dashed, dot)
+            self.shown[key] = True
+        if not compact:
+            self.grid.setColumnStretch(1, 1)
+        self.restyle(LOOKS["light"])
+
+    def restyle(self, lk):
+        bg, fg, border = _chrome(self)
+        self.setStyleSheet(f"QWidget#legend{{background:rgba({bg.red()},{bg.green()},{bg.blue()},228);"
+                           f"border:1px solid {border.name()};border-radius:6px}}"
+                           f"QLabel{{color:{fg.name()};background:transparent}}")
+        colors = {"custom": lk["route"], "app": lk["app"], "signal": SIGNAL_COLOR}
+        for key, (icon, _lab, dashed, dot) in self.rows.items():
+            icon.setPixmap(_line_icon(colors[key], dashed, dot, w=24 if self.compact else 28, halo=lk["halo"]))
 
     def show_row(self, key, on):
-        for w in self.rows[key]:
+        self.shown[key] = bool(on)
+        for w in self.rows[key][:2]:
             w.setVisible(on)
+
+    def any_shown(self):
+        return any(self.shown.values())
 
 
 class _Steps(QWidget):
@@ -1385,7 +1982,9 @@ class MapDialog(QDialog):
         for b in (self.stop_btn, self.undo_btn, self.clear_btn):
             tools.addWidget(b)
         rl.addLayout(tools)
-        rl.addWidget(style.help_label("Drag a pin to move it. Right-click the map for more."))
+        rl.addWidget(style.help_label("A click near a road is enough: each pin takes the direction "
+                                      "that makes the shortest route, shown by its arrow. Drag a pin "
+                                      "to move it; right-click it to drive the other way."))
         L.addWidget(self.route_panel)
 
         self.legend = self.view.legend
@@ -1682,7 +2281,8 @@ class MapDialog(QDialog):
             if d.network is not None:
                 facts.append(f"{len(d.network.edges)} drivable edges")
                 facts.append(f"{len(d.network.signals())} signals")
-        lines = [x for x in (where, " · ".join(facts), f"Map name: {info.get('name')}") if x]
+        same = (info.get("title") or info.get("name")) == info.get("name")
+        lines = [x for x in (where, " · ".join(facts), "" if same else f"Map name: {info.get('name')}") if x]
         self.where.setText("<br>".join(lines))
         self.setWindowTitle(f"FIXS - {'Edit route' if self.mode == 'route' else 'Map'}: "
                             f"{info.get('title') or info.get('name')}")
@@ -1729,6 +2329,7 @@ class MapDialog(QDialog):
         while self.wp_grid.count():
             w = self.wp_grid.takeAt(0).widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
         net = self.data.network if self.data is not None else None
         pins = [p for p in self.view.pins if p.kind == "start"] + \
@@ -1742,7 +2343,11 @@ class MapDialog(QDialog):
             badge = QLabel()
             badge.setPixmap(_line_icon(PIN_COLOR[pin.kind], dot=True, w=16))
             road = net.label(pin.edge) if net is not None else str(pin.edge)
-            lab = _elide_label(f"<b>{name}</b>  {road}", f"{name}: {road}\nedge {pin.edge}")
+            way = f", heading {routing.heading_word(*pin.heading)}" if pin.heading else ""
+            tip = f"{name}: {road}{way}\nedge {pin.edge}"
+            if net is not None and self.view.opposite(pin) is not None:
+                tip += "\nRight-click the pin to drive the other way."
+            lab = _elide_label(f"<b>{name}</b>  {road}{style.note(way, self)}", tip)
             rm = QToolButton()
             rm.setText("✕")
             rm.setToolTip(f"Remove {name.lower()}")
@@ -1963,9 +2568,8 @@ def thumbnail(data, route=None, app_route=None, size=(360, 220), dark=None, dpr=
     else:
         p.setPen(QPen(road, 1.0))
         p.setBrush(road)
-        drive = {k for k, v in LANE_FILL.items() if v == "#50545B"}
         for typ, pts in data.lanes:
-            if typ in drive and len(pts) >= 3:
+            if typ in DRIVE_TYPES and len(pts) >= 3:
                 p.drawPath(path_of(pts, close=True))
     sig = data.signals_disp()
     if len(sig):
