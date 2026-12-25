@@ -613,6 +613,19 @@ class RunTab(QWidget):
         data = self.config_box.currentData()
         return None if data == BROWSE else data
 
+    def use_config(self, path):
+        """Run `path` (a yaml saved in the Scenario tab): select it and show the Run tab."""
+        path = os.path.normpath(path)
+        i = next((j for j in range(self.config_box.count())
+                  if self.config_box.itemData(j) not in (None, BROWSE)
+                  and os.path.normcase(os.path.normpath(self.config_box.itemData(j)))
+                  == os.path.normcase(path)), -1)
+        if i < 0:
+            self.config_box.insertItem(self.config_box.count() - 1, os.path.basename(path), path)
+            i = self.config_box.count() - 2
+        self.config_box.setCurrentIndex(i)
+        self.win.tabs.setCurrentWidget(self)
+
     def request(self):
         """The form as a RunRequest. With a saved setup open, only what differs
         from it is passed - so an untouched setup runs as `--profile NAME` and
@@ -1180,6 +1193,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.scenario_tab, "Scenario")
         self.tabs.addTab(self.machine_tab, "Machine")
         self.run_tab.configChanged.connect(self.scenario_tab.show_path)
+        self.scenario_tab.useInRun.connect(self.run_tab.use_config)
 
         central = QWidget()
         lay = QVBoxLayout(central)
