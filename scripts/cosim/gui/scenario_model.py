@@ -349,56 +349,73 @@ class YamlText:
         self.trailing_nl = True
 
     def _items(self, s, e):
-        """The `- ` items of a block-list key at lines[s:e]: [(prefix, [(field, lines)])]."""
-        items = []
+        """The `- ` items of a block-list key at lines[s:e]: (lead, [(prefix, entries)]).
+        An entry is (field, lines); comment and blank lines are entries with field None."""
+        lead, items = [], []
         for i in range(s + 1, e):
             ln = self.lines[i]
             m = re.match(r"^(\s*-\s+)(.*)$", ln)
+            if _blank(ln):
+                (items[-1][1] if items else lead).append((None, [ln]))
+                continue
             if m and (not items or _indent(ln) <= _indent(items[0][0])):
-                prefix = m.group(1)
-                items.append((prefix, []))
-                body, inner = m.group(2), len(prefix)
+                items.append((m.group(1), []))
+                body, first = m.group(2), True
             elif items:
-                body, inner = ln, None
+                body, first = ln, False
             else:
                 return None
-            fields = items[-1][1]
+            entries = items[-1][1]
             fm = re.match(r"^\s*([A-Za-z_][\w]*)\s*:", body)
-            if fm and (inner is not None or _indent(ln) == len(items[-1][0])):
-                fields.append((fm.group(1), [ln]))
-            elif fields:
-                fields[-1][1].append(ln)
-            elif not _blank(ln):
+            if fm and (first or _indent(ln) == len(items[-1][0])):
+                entries.append((fm.group(1), [ln]))
+            elif entries and entries[-1][0] is not None:
+                entries[-1][1].append(ln)
+            else:
                 return None
-        return items
+        return lead, items
 
     def _list_of_maps(self, s, e, key, value, old, ind):
-        """Re-emit a list of mappings, reusing the text of every unchanged item and field."""
-        items = self._items(s, e)
-        if items is None or not isinstance(old, list) or len(items) != len(old):
+        """Re-emit a list of mappings, reusing the text of every unchanged item and field
+        and keeping every comment where it was."""
+        parsed = self._items(s, e)
+        if parsed is None or not isinstance(old, list) or len(parsed[1]) != len(old):
             return None
+        lead, items = parsed
         block = " ".join(self.lines[s:e])
         quote = '"' if block.count('"') >= block.count("'") else "'"
         prefix = items[0][0] if items else " " * ind + "- "
         inner = " " * len(prefix)
         out = [self.lines[s] if re.match(rf"^\s*{re.escape(key)}\s*:\s*(#.*)?$", self.lines[s])
                else " " * ind + f"{key}:"]
+        out += [ln for _f, lines in lead for ln in lines]
         for n, item in enumerate(value):
-            if n < len(old) and item == old[n] and isinstance(old[n], dict):
+            known = n < len(old) and isinstance(old[n], dict)
+            if known and item == old[n]:
                 out += [ln for _f, lines in items[n][1] for ln in lines]
                 continue
-            orig = dict(items[n][1]) if n < len(old) and isinstance(old[n], dict) else {}
+            entries = items[n][1] if known else []
+            orig = {f: lines for f, lines in entries if f is not None}
+            trivia = {}                   # comments, re-emitted after the field they followed
+            last = None
+            for f, lines in entries:
+                if f is None:
+                    trivia.setdefault(last, []).extend(lines)
+                else:
+                    last = f
+            out += trivia.get(None, [])
             first = True
             for k, x in item.items():
-                lead = (items[n][0] if n < len(items) else prefix) if first else inner
+                head = (items[n][0] if known else prefix) if first else inner
                 was = orig.get(k)
-                if was is not None and isinstance(old[n], dict) and old[n].get(k) == x \
-                        and (first == (list(old[n]).index(k) == 0)):
+                if was is not None and old[n].get(k) == x and (first == (list(old[n]).index(k) == 0)):
                     out += was
                 else:
                     txt = " ".join(was) if was else ""
                     q = '"' if '"' in txt else "'" if "'" in txt else (None if was else quote)
-                    out.append(f"{lead}{fmt_scalar(k)}: {fmt_flow(x, q)}")
+                    cm = re.search(r"(\s+#[^'\"]*)$", was[0]) if was and len(was) == 1 else None
+                    out.append(f"{head}{fmt_scalar(k)}: {fmt_flow(x, q)}" + (cm.group(1) if cm else ""))
+                out += trivia.get(k, [])
                 first = False
         return out
 
@@ -433,7 +450,30 @@ class YamlText:
             new = emit_key(key, value, ind, item_prefix, quote)
         if len(new) == 1 and e - s == 1 and comment:
             new[0] += comment
+        elif len(new) == 1 and e - s > 1 and isinstance(value, list) and _flat(value):
+            new = self._wrap(new[0], self.lines[s:e])
         self.replace(s, e, new)
+
+    @staticmethod
+    def _wrap(line, was):
+        """A flow list re-wrapped the way the original spread it over lines."""
+        width = max(len(ln) for ln in was)
+        cont = next((ln[:_indent(ln)] for ln in was[1:] if ln.strip()), "    ")
+        head, _, rest = line.partition("[")
+        items = [t.strip() for t in rest.rstrip("]").split(",")] if rest.rstrip("]").strip() else []
+        out, cur = [], head + "["
+        for n, it in enumerate(items):
+            piece = it + ("," if n < len(items) - 1 else "]")
+            if len(cur.rstrip()) + 1 + len(piece) > width and cur.strip() != head.strip() + "[":
+                out.append(cur.rstrip())
+                cur = cont
+            cur += piece + " "
+        out.append(cur.rstrip() if items else head + "[]")
+        try:
+            same = yaml.safe_load("\n".join(out)) == yaml.safe_load(line)
+        except yaml.YAMLError:
+            same = False
+        return out if same else [line]
 
     def remove_key(self, sec, key):
         span = self.key(sec, key)
@@ -791,9 +831,7 @@ class ScenarioModel:
         return list(v) if isinstance(v, list) else list(DEFAULT_FIELDS)
 
     def set_fields(self, fields):
-        order = {f: i for i, f in enumerate(MESSAGE_FIELDS)}
-        self.set("SimulationSetup", "VehicleMessageField",
-                 sorted(dict.fromkeys(fields), key=lambda f: order.get(f, len(order))))
+        self.set("SimulationSetup", "VehicleMessageField", list(dict.fromkeys(fields)))
 
     # ------------------------------------------------------------------ subscriptions
     def subs(self, sec, sk):
@@ -1013,20 +1051,16 @@ def save_layout(yaml_path, positions):
 
 def auto_layout(blocks, wires):
     """Default positions: traffic, hub, then clients in a column, side blocks beside."""
-    pos = {"traffic": (20, 200), "hub": (240, 200)}
-    col = [b for b in blocks if b.id not in pos and b.id != "carla_server"
+    col = [b for b in blocks if b.id not in ("traffic", "hub", "carla_server")
            and b.kind not in ("datalog", "view")]
-    y = 40
-    for b in col:
-        pos[b.id] = (470, y)
-        y += 120 if b.id == "carla" else 90
-    if "carla" in pos:
-        x, cy = pos["carla"]
-        pos["carla_server"] = (470, cy + 70)
-        for b in col[col.index(next(c for c in col if c.id == "carla")) + 1:]:
-            pos[b.id] = (pos[b.id][0], pos[b.id][1] + 60)
-    side_y = max([p[1] for p in pos.values()] + [200]) + 90
-    for b in blocks:
-        if b.kind in ("datalog", "view"):
-            pos[b.id] = (240 if b.kind == "datalog" else 20, side_y)
+    top = 200 - 45 * (len(col) - 1)
+    pos = {"traffic": (20, 200), "hub": (240, 200)}
+    for n, b in enumerate(col):
+        pos[b.id] = (540, top + 90 * n)
+    side = [b for b in blocks if b.id == "carla_server"] + \
+           [b for b in blocks if b.kind in ("datalog", "view")]
+    y = pos.get("carla", (0, top))[1]
+    for b in side:
+        pos[b.id] = (790, y)
+        y += 90
     return pos

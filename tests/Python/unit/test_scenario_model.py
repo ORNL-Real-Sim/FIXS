@@ -106,9 +106,13 @@ def test_every_config_loads_and_round_trips(path):
 @pytest.mark.parametrize("path", CONFIGS[:40], ids=lambda p: os.path.basename(p))
 def test_wire_edits_read_back_on_real_configs(path):
     m = sm.ScenarioModel.load(path)
+    comments = sum(1 for ln in m.text.splitlines() if ln.strip().startswith("#"))
     for w in [w for w in m.graph()[1] if not w.side]:
         new_id = m.set_endpoint(w.id, w.ip, 5999)
         assert m.wire(new_id) is not None
+        out = m.rendered()
+        assert sum(1 for ln in out.splitlines() if ln.strip().startswith("#")) == comments
+        assert len(m.changed_lines()) <= 2 * len(w.refs) + 1
         m.revert()
     m.add_block("app")
     m.add_block("datalog")
@@ -166,13 +170,17 @@ def test_carla_wire_port_moves_carla_client_port():
     assert any(c[0] == "ok" and "4460" in c[1] for c in m.checks())
 
 
-def test_multiline_flow_list_is_replaced_whole():
+def test_multiline_flow_list_keeps_order_and_wrapping():
     m = sm.ScenarioModel(L2)
     m.set_fields(m.fields() + ["heading"])
     text = m.rendered()
-    assert "VehicleMessageField: [id, type, speed, positionX, positionY, heading, speedDesired]" in text
-    assert "     positionX" not in text
-    assert yaml.safe_load(text)["SimulationSetup"]["TrafficSimulatorIP"] == "127.0.0.1"
+    doc = yaml.safe_load(text)
+    assert doc["SimulationSetup"]["VehicleMessageField"] == \
+        ["id", "type", "speed", "positionX", "positionY", "speedDesired", "heading"]
+    assert "  VehicleMessageField: [id, type, speed," in text.splitlines()
+    assert all(len(ln) <= 41 for ln in text.splitlines()[5:7])
+    assert doc["SimulationSetup"]["TrafficSimulatorIP"] == "127.0.0.1"
+    assert len(text.splitlines()) - len(L2.splitlines()) in (0, 1)
 
 
 def test_add_and_remove_subscriptions():
@@ -283,6 +291,18 @@ def test_null_list_and_odd_item_indent_survive():
     out = m.rendered()
     assert "    -   type: ego" in out and "        port: [7891]" in out
     assert out.endswith("ApplicationSetup:\n    EnableApplicationLayer: false\n    VehicleSubscription: \n")
+
+
+def test_comments_inside_a_subscription_list_survive_an_edit():
+    text = ("ApplicationSetup:\n  EnableApplicationLayer: true\n  VehicleSubscription:\n"
+            "    # the eco controller\n  - type: \"ego\"\n    attribute: {all: [\"true\"]}\n"
+            "    ip: [\"127.0.0.1\"]\n    port: [4430]   # advisory\n\n    # the bridge\n"
+            "  - type: \"ego\"\n    attribute: {all: [\"true\"]}\n    ip: [\"127.0.0.1\"]\n"
+            "    port: [4440]\n")
+    m = sm.ScenarioModel(text)
+    m.set_endpoint("w:ApplicationSetup:127.0.0.1:4430", "127.0.0.1", 4450)
+    out = m.rendered()
+    assert out == text.replace("port: [4430]   # advisory", "port: [4450]   # advisory")
 
 
 def test_layout_lives_outside_the_repo(tmp_path, monkeypatch):
