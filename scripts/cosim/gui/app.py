@@ -3,7 +3,8 @@ gui/app.py - the FIXS window (run_cosim --gui, #78). Qt Widgets via PySide6.
 
 Three tabs, one per question a user brings to FIXS:
 
-  Run       what to run and running it: a saved setup or a new one, Run / Stop,
+  Run       what to run and running it: a saved setup or a new one, laid out as the
+            rows a run is made of (car, track, driver, simulators), Run / Stop,
             and the live log of the whole stack, filterable by component.
   Scenario  the scenario yaml a run reads. Today it opens the file; the editor
             designed in #121 / #142 takes this tab over.
@@ -24,12 +25,12 @@ from . import prefer_system_icu
 
 prefer_system_icu()                     # before the first PySide6 import - see there
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import (QColor,  # noqa: E402
                            QDesktopServices, QFont, QFontDatabase,
-                           QPalette, QTextCharFormat, QTextCursor)
+                           QPalette, QPixmap, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QApplication,  # noqa: E402
-                               QButtonGroup, QCheckBox, QComboBox,
+                               QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow,
@@ -37,7 +38,7 @@ from PySide6.QtWidgets import (QApplication,  # noqa: E402
                                QRadioButton, QSplitter, QTabWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import core  # noqa: E402
+from . import carview, core  # noqa: E402
 
 NEW_RUN = "__new__"
 BROWSE = "__browse__"
@@ -235,6 +236,8 @@ class RunTab(QWidget):
         self.pipe.line.connect(self._on_line)
         self.pipe.exited.connect(self._on_exit)
         self.apps, self.maps, self.setups, self.last = [], [], {}, None
+        self.vehicles, self.scen, self.sources = [], {}, {}
+        self.car = {"ego": None, "ego_color": None}   # picked in the window for this scenario
         self.baseline = None             # the saved setup's values, when one is open
         self._loading = False
         self._build()
@@ -292,14 +295,51 @@ class RunTab(QWidget):
         mapcol.addWidget(self.map_box)
         mapcol.addWidget(self.map_info)
 
-        form = QFormLayout()
-        form.addRow("Setup:", self.setup_label)
-        form.addRow("Application:", self.app_box)
-        form.addRow("Map:", mapcol)
-        form.addRow("Scenario:", self.config_box)
-        form.addRow("Bridge engine:", self.engine_box)
-        form.addRow("App arguments:", self.app_args)
-        form.addRow("Options:", opts)
+        # The loadout: one row per thing a run is made of, with a picture where there is one.
+        self.loadout = QGridLayout()
+        self.loadout.setHorizontalSpacing(12)
+        self.loadout.setVerticalSpacing(8)
+        self.loadout.setColumnStretch(2, 1)
+        self._rows = 0
+        self.car_thumb = self._thumb()
+        self.car_text = QLabel()
+        self.car_text.setWordWrap(True)
+        self.car_btn = QPushButton("Change car…")
+        self.car_btn.clicked.connect(self._pick_car)
+        self.track_thumb = self._thumb()
+        self.driver_text = QLabel()
+        self.driver_text.setWordWrap(True)
+        self.sims_text = QLabel()
+        self.sims_text.setWordWrap(True)
+        sims_btn = QPushButton("Scenario tab ›")
+        sims_btn.clicked.connect(lambda: self.win.tabs.setCurrentWidget(self.win.scenario_tab))
+        self._row("SETUP", None, self.setup_label)
+        self._row("APPLICATION", None, self.app_box)
+        self._row("SCENARIO", None, self.config_box)
+        self._row("CAR", self.car_thumb, self.car_text, self.car_btn)
+        self._row("TRACK", self.track_thumb, mapcol)
+        self._row("DRIVER", None, self.driver_text)
+        self._row("SIMULATORS", None, self.sims_text, sims_btn)
+
+        adv = QFormLayout()
+        adv.addRow("Bridge engine:", self.engine_box)
+        adv.addRow("App arguments:", self.app_args)
+        adv.addRow("Options:", opts)
+        # Shown or hidden, never disabled: a checkable QGroupBox would disable what it holds.
+        self.advanced = QWidget()
+        al = QVBoxLayout(self.advanced)
+        al.setContentsMargins(0, 0, 0, 0)
+        toggle = QPushButton("Advanced ▸")
+        toggle.setCheckable(True)
+        toggle.setFlat(True)
+        toggle.setStyleSheet("text-align: left;")
+        adv_body = QWidget()
+        adv_body.setLayout(adv)
+        adv_body.setVisible(False)
+        toggle.toggled.connect(lambda on: (adv_body.setVisible(on),
+                                           toggle.setText("Advanced ▾" if on else "Advanced ▸")))
+        al.addWidget(toggle)
+        al.addWidget(adv_body)
 
         self.command = QLineEdit(readOnly=True)
         self.command.setFont(_mono())
@@ -328,7 +368,8 @@ class RunTab(QWidget):
 
         right = QGroupBox("What to run")
         rl = QVBoxLayout(right)
-        rl.addLayout(form)
+        rl.addLayout(self.loadout)
+        rl.addWidget(self.advanced)
         rl.addWidget(QLabel("Command:"))
         rl.addLayout(cmdrow)
         rl.addLayout(btns)
@@ -348,6 +389,30 @@ class RunTab(QWidget):
         lay = QVBoxLayout(self)
         lay.addWidget(split)
 
+    def _thumb(self):
+        lab = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        lab.setFixedSize(150, 76)
+        lab.setStyleSheet("background: palette(base); border-radius: 6px;")
+        return lab
+
+    def _row(self, title, thumb, body, button=None):
+        """One loadout row: caption, optional picture, the row's content, optional action."""
+        r = self._rows
+        cap = QLabel(f"<small><b>{title}</b></small>")
+        cap.setStyleSheet("color: palette(mid); letter-spacing: 1px;")
+        self.loadout.addWidget(cap, r, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        if thumb is not None:
+            self.loadout.addWidget(thumb, r, 1)
+        span = 1 if thumb is not None else 2
+        col = 1 if thumb is None else 2
+        if isinstance(body, QWidget):
+            self.loadout.addWidget(body, r, col, 1, span)
+        else:
+            self.loadout.addLayout(body, r, col, 1, span)
+        if button is not None:
+            self.loadout.addWidget(button, r, 3, Qt.AlignmentFlag.AlignTop)
+        self._rows += 1
+
     # ------------------------------------------------------------------ data
     def reload(self, select=None):
         """Re-read setups, apps and maps from the engine (three --list queries)."""
@@ -356,8 +421,12 @@ class RunTab(QWidget):
         q = self.win.backend
 
         def fetch():
+            try:
+                vehicles = q.list_vehicles(engine=engine)
+            except Exception:
+                vehicles = {"vehicles": []}
             return (q.list_setups(engine=engine), q.list_apps(engine=engine),
-                    q.list_maps(engine=engine))
+                    q.list_maps(engine=engine), vehicles)
         self.win.run_async(fetch, lambda res: self._loaded(res, select))
 
     def _loaded(self, res, select):
@@ -365,7 +434,8 @@ class RunTab(QWidget):
             self.status.setText("Could not read setups - see the log.")
             self.log.note(f"[gui] listing failed: {res}")
             return
-        setups, apps, maps = res
+        setups, apps, maps, vehicles = res
+        self.vehicles = vehicles.get("vehicles", [])
         self.apps = apps.get("apps", [])
         self.maps = maps.get("maps", [])
         self.setups = {s["name"]: s for s in setups.get("setups", [])}
@@ -426,6 +496,7 @@ class RunTab(QWidget):
         self.config_box.clear()
         self.config_box.addItem("(automatic - generated for the map)", None)
         for c in (app or {}).get("configs") or []:
+            self.sources[c["staged"]] = c["source"]
             self.config_box.addItem(c["title"], c["staged"])
             self.config_box.setItemData(self.config_box.count() - 1,
                                         f"{c['source']}\nstaged at {c['staged']}",
@@ -461,7 +532,8 @@ class RunTab(QWidget):
             s = self.setups[name]
             self.baseline = {"name": name, "app": s.get("app") or "",
                              "map": s.get("map") or "", "config": s.get("config"),
-                             "sumo_gui": bool(s.get("sumo_gui", True))}
+                             "sumo_gui": bool(s.get("sumo_gui", True)),
+                             "ego": s.get("ego"), "ego_color": s.get("ego_color")}
             self.setup_label.setText(f"{name}  -  changes you run are saved into it")
             if not self._set_combo(self.app_box, self.baseline["app"]):
                 self.app_box.setCurrentIndex(0)
@@ -546,27 +618,94 @@ class RunTab(QWidget):
                                and self.app_args.text().strip() else None),
                      log=self.log_file.isChecked())
         b = self.baseline
+        ego, color = (self.car["ego"], self.car["ego_color"]) if self.scen.get("ego_blueprint") \
+            else (None, None)
         if b is None:
             # A new setup shows SUMO's window unless told otherwise, so only the
             # "off" answer needs saying.
             return core.RunRequest(app=app, map=map_, config=config,
-                                   sumo_gui=None if sumo_gui else False, **extra)
+                                   sumo_gui=None if sumo_gui else False,
+                                   ego=ego, ego_color=color, **extra)
         return core.RunRequest(
             setup=b["name"],
             app=app if app != b["app"] else None,
             map=map_ if (map_ or "") != b["map"] else None,
             config=config if config != b["config"] and config else None,
             sumo_gui=sumo_gui if sumo_gui != b["sumo_gui"] else None,
+            ego=ego if ego and ego != b.get("ego") else None,
+            ego_color=color if color and color != b.get("ego_color") else None,
             **extra)
 
     def _changed(self, *_):
         if self._loading:
             return
+        self._refresh_loadout()
         req = self.request()
         self.command.setText(core.format_command(
             [os.path.basename(self.runner.python), self.win.engine, *req.args()]))
         self.command.setCursorPosition(0)
         self.configChanged.emit(self._config() or "")
+
+    # ------------------------------------------------------------------ loadout
+    def _scenario_path(self):
+        """The yaml to describe: the staged copy if it exists, else the app's own file."""
+        cfg = self._config()
+        if cfg and not os.path.isfile(cfg) and os.path.isfile(self.sources.get(cfg, "")):
+            return self.sources[cfg]
+        return cfg
+
+    def _vehicle(self, bp):
+        return next((v for v in self.vehicles if v["id"] == bp), {"id": bp, "title": bp,
+                                                                  "stock": True} if bp else None)
+
+    def _refresh_loadout(self):
+        cfg = self._config()
+        path = self._scenario_path()
+        self.scen = core.scenario_summary(path)
+        saved = core.car_choice(cfg) if cfg else {}
+        b = self.baseline or {}
+        self.car = {"ego": saved.get("ego") if saved else b.get("ego"),
+                    "ego_color": saved.get("ego_color") if saved else b.get("ego_color")}
+        own = self.scen.get("ego_blueprint")
+        if not cfg:
+            car = "The scenario is generated for the map on the first run."
+        elif self.scen.get("error"):
+            car = f"Could not read the scenario: {self.scen['error']}"
+        elif not own:
+            car = "This scenario has no CARLA ego car."
+        else:
+            v = self._vehicle(self.car["ego"] or own)
+            paint = self.car["ego_color"] or self.scen.get("ego_color")
+            swatch = (f"&nbsp;<span style='background:rgb({paint});'>&nbsp;&nbsp;&nbsp;&nbsp;</span>"
+                      if carview.parse_rgb(paint) else "")
+            mark = "" if self.car["ego"] in (None, own) else "  <small>(instead of the scenario's own)</small>"
+            car = (f"<b>{v.get('title') or v['id']}</b>{mark}<br><small>{carview.subtitle(v)}"
+                   f" &nbsp;·&nbsp; paint{swatch} {paint or 'default'}</small>")
+            pm = carview.thumbnail(v, carview.parse_rgb(paint), QSize(150, 76))
+            self.car_thumb.setPixmap(pm if pm is not None else QPixmap())
+            if pm is None:
+                self.car_thumb.setText("no preview")
+        if not own:
+            self.car_thumb.setPixmap(QPixmap())
+            self.car_thumb.setText("")
+        self.car_text.setText(car)
+        self.car_btn.setEnabled(bool(own) and not self.runner.running)
+        self.driver_text.setText(self.scen.get("driver") or "")
+        self.sims_text.setText(self.scen.get("summary") or "")
+
+    def _pick_car(self):
+        own = self.scen.get("ego_blueprint")
+        if not own:
+            return
+        dlg = carview.CarDialog(self.vehicles, own, self.scen.get("ego_color"),
+                                ego=self.car["ego"], color=self.car["ego_color"],
+                                scenario_owner=self.scen.get("ego_owner"),
+                                run_async=self.win.run_async, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        ego, color = dlg.result_choice()
+        core.set_car_choice(self._config(), ego, color)
+        self._changed()
 
     # ------------------------------------------------------------------ running
     def start(self):
@@ -616,7 +755,7 @@ class RunTab(QWidget):
     def _set_running(self, on):
         for w in (self.run_btn, self.setup_list, self.app_box, self.map_box,
                   self.config_box, self.engine_box, self.app_args, self.sumo_gui,
-                  self.sumo_only, self.fast, self.log_file):
+                  self.sumo_only, self.fast, self.log_file, self.car_btn):
             w.setEnabled(not on)
         if not on:
             self._sync_app_args()

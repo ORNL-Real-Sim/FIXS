@@ -172,14 +172,21 @@ def prep(bundle, blender=None, allow_mismatch=False, keep_work=False):
 
 
 def pack(bundle, out_zip, include_source=False):
-    """Zip the publishable part of a prepared bundle: vehicle.yaml, README.md, rig/ (+ source/)."""
+    """Zip the publishable part of a prepared bundle: vehicle.yaml, README.md, datasets.yaml,
+    rig/, a preview/ render (+ source/)."""
     import zipfile
     m = vmanifest.load(os.path.join(bundle, vmanifest.MANIFEST_NAME))
     if not os.path.isfile(os.path.join(bundle, vmanifest.RIG_FBX)):
         sys.exit("[prep] {} is not prepared yet (no {})".format(bundle, vmanifest.RIG_FBX))
     roots = [vmanifest.RIG_DIR] + (["source"] if include_source else [])
+    from vehicles import preview, summary
+    v = summary.from_bundle(bundle)
+    if preview.can_render(v):            # a rig-only release still gets a picture for the FIXS window
+        preview.render(v, out_dir=os.path.join(bundle, "preview"))
+    if os.path.isdir(os.path.join(bundle, "preview")):
+        roots.append("preview")
     plate = (m["materials"].get("plate") or {}).get("texture")
-    files = [n for n in (vmanifest.MANIFEST_NAME, "README.md", plate)
+    files = [n for n in (vmanifest.MANIFEST_NAME, "README.md", summary.DATASETS_FILE, plate)
              if n and os.path.isfile(os.path.join(bundle, n))]
     for r in roots:
         for root, _, names in os.walk(os.path.join(bundle, r)):
