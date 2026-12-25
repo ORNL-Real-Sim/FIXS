@@ -115,6 +115,15 @@ def test_save_emits_saved_and_writes_in_place(canvas, tmp_path):
         assert f.read() == tsm.L2.replace("SpeedMode: 31", "SpeedMode: 32")
 
 
+def test_tidy_puts_blocks_back(canvas, tmp_path):
+    canvas.load(_l2(tmp_path))
+    home = canvas.items["traffic"].pos()
+    canvas.items["traffic"].setPos(home.x() + 300, home.y() + 200)
+    assert canvas.positions["traffic"] != (home.x(), home.y())
+    canvas.tidy()
+    assert canvas.items["traffic"].pos() == home
+
+
 def test_empty_board_selection_shows_scenario_settings(canvas, qapp, tmp_path):
     canvas.load(_l2(tmp_path))
     _pump(qapp)

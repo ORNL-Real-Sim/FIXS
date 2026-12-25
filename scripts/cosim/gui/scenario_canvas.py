@@ -689,7 +689,7 @@ class ScenarioCanvas(QWidget):
         self.use_btn = self._button("Use in Run tab", self.use_in_run,
                                     "Save, then make this the scenario the Run tab runs")
         self.run_note = QLabel()
-        sep = QFrame()
+        sep = self.sep = QFrame()
         sep.setFrameShape(QFrame.Shape.VLine)
         sep.setFrameShadow(QFrame.Shadow.Sunken)
         top = QHBoxLayout()
@@ -697,6 +697,7 @@ class ScenarioCanvas(QWidget):
         top.addWidget(self.title_label)
         top.addSpacing(6)
         top.addWidget(self.path_label, 1)
+        top.addStretch(0)
         top.addWidget(self.modified)
         top.addSpacing(8)
         for w in (self.open_btn, self.saveas_btn, self.editor_btn, sep, self.revert_btn,
@@ -792,12 +793,11 @@ class ScenarioCanvas(QWidget):
         self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label = style.help_label("")
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_label.setMaximumWidth(620)
         self.empty_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         open2 = self._button("Open a scenario yaml...", self.open_dialog, "")
         eml.addStretch(1)
         eml.addWidget(self.empty_title)
-        eml.addWidget(self.empty_label, 0, Qt.AlignmentFlag.AlignHCenter)
+        eml.addWidget(self.empty_label)
         eml.addSpacing(8)
         eml.addWidget(open2, 0, Qt.AlignmentFlag.AlignHCenter)
         eml.addStretch(2)
@@ -836,12 +836,14 @@ class ScenarioCanvas(QWidget):
                 self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.zoom_label.setMinimumWidth(self.zoom_label.fontMetrics().horizontalAdvance("100 %") + 8)
                 h.addWidget(self.zoom_label)
-        fit = QToolButton()
-        fit.setText("Fit")
-        fit.setToolTip("Show every block")
-        fit.setAutoRaise(True)
-        fit.clicked.connect(self.fit_board)
-        h.addWidget(fit)
+        for text, tip, slot in (("Fit", "Show every block", self.fit_board),
+                                ("Tidy", "Put every block back in the default layout", self.tidy)):
+            b = QToolButton()
+            b.setText(text)
+            b.setToolTip(tip)
+            b.setAutoRaise(True)
+            b.clicked.connect(slot)
+            h.addWidget(b)
         bar.adjustSize()
 
     def _place_zoom_bar(self):
@@ -921,6 +923,14 @@ class ScenarioCanvas(QWidget):
         QTimer.singleShot(0, self._size_panes)
         QTimer.singleShot(0, self.fit_board)
         return True
+
+    def tidy(self):
+        if self.model is None:
+            return
+        self.positions = self.m.layout(*self.model.graph())
+        self.save_layout()
+        self.refresh()
+        self.fit_board()
 
     def _size_panes(self):
         """First real layout: a short checks strip and a 330 px inspector."""
@@ -1140,6 +1150,8 @@ class ScenarioCanvas(QWidget):
             b.setToolTip(why if self.dirty else "Nothing to do: no changes since the file was read")
         self.saveas_btn.setEnabled(m is not None)
         self.editor_btn.setEnabled(bool(path) and os.path.isfile(path))
+        for w in (self.saveas_btn, self.editor_btn, self.revert_btn, self.save_btn, self.sep):
+            w.setVisible(m is not None)
         same = bool(m and path and self._run_path
                     and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(self._run_path)))
         self.use_btn.setVisible(bool(m and path) and not same)
@@ -1378,22 +1390,21 @@ class ScenarioCanvas(QWidget):
         if folded:
             btn = QToolButton()
             btn.setText(title)
-            btn.setCheckable(True)
             btn.setAutoRaise(True)
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             f = btn.font()
             f.setWeight(QFont.Weight.DemiBold)
             btn.setFont(f)
-            opened = title in self._open_groups
-            btn.setChecked(opened)
+            opened = title.split(":")[0] in self._open_groups
             btn.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow)
             body.setVisible(opened)
 
-            def flip(on, b=btn, t=title, bd=body):
+            def flip(_c=False, b=btn, t=title.split(":")[0], bd=body):
+                on = not bd.isVisible()
                 b.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
                 bd.setVisible(on)
                 (self._open_groups.add if on else self._open_groups.discard)(t)
-            btn.toggled.connect(flip)
+            btn.clicked.connect(flip)
             v.addWidget(btn)
         else:
             v.addWidget(style.caption(title))
@@ -1411,7 +1422,8 @@ class ScenarioCanvas(QWidget):
         tip = (f"{f.help}\n\n{f.sec}.{f.key}" +
                ("" if present else f"  (not set: uses {default if default not in ('', None) else 'nothing'})"))
         keytxt = html.escape(f.key + ("" if present else " · not set"))
-        caption = f"{html.escape(f.label)}&nbsp;&nbsp;{style.note(keytxt, self)}"
+        caption = (html.escape(f.label).replace(" ", "&nbsp;")    # the label never breaks
+                   + f"&nbsp;&nbsp; {style.note(keytxt, self)}")
         if f.typ == "bool":
             box = QCheckBox()
             box.setChecked(sm._flag(val, f.default))
