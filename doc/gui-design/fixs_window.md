@@ -16,10 +16,13 @@ open the window.
 
 ## The Run tab
 
-The top bar picks the **setup** (a combo; **All setups** shows the full list beside
-the form, and the window remembers that choice) and holds **Run** / **Stop**. Below
-it, two cards show the **car** and the **track**, then one row each for the
-application, scenario, driver, simulators and the machine's **CARLA**. The rows read
+The top bar picks the **TestRun**, a saved run setup (a combo; **All TestRuns** shows
+the full list beside the form, and the window remembers that choice), and holds
+**Run** / **Stop**. Below it, two cards show the **car** and the **track**, then one
+row each for the controller, scenario, driver, simulators and the machine's
+**CARLA**. The controller is the app's script: a map change switches to a controller
+that lists the map and keeps the rest, and a controller change keeps the map (and
+the same scenario yaml when the new one offers it). The rows read
 the scenario yaml, so they show what the run will actually do. Options, the bridge
 engine, app arguments and the command sit under **Options and command**. The log
 takes the lower part of the tab and grows when a run starts.
@@ -27,9 +30,15 @@ takes the lower part of the tab and grows when a run starts.
 The tabs stay in step: coming back to the Run tab re-reads the scenario yaml, and
 a CARLA change saved in the Machine tab (or made to `~/.fixs/carla.json` outside
 the window) re-reads the machine, so the header, the CARLA row and what is
-installed in CARLA follow it. The Machine tab keeps a folder per CARLA mode, so
-switching between a source build and a packaged release loses neither path, and it
-says when the form differs from what the machine uses until it is saved.
+installed in CARLA follow it.
+
+**Machine tab.** One row each for FIXS, CARLA, Python, SUMO and Maps, with a status
+dot; CARLA and Python open their editor in place. **Check this machine** runs the
+Doctor and puts each problem under its row (the full report is folded under *Every
+check*). `carla.json` keeps a `known` entry per CARLA mode and `--version --json`
+reports it with the installs found on disk (`carla_known`), so switching between a
+source build and a packaged release loses neither path; the form says when it
+differs from what the machine uses until it is saved.
 
 **Look.** `gui/style.py` holds one base font (10 pt) and theme-aware colours.
 Secondary text is muted by colour, never shrunk, and text wraps or elides with a
@@ -39,8 +48,9 @@ tooltip instead of being cut. `test_gui_style.py` checks the rules.
 paint. **Change car…** opens the car picker:
 
 - A list of the vehicle library's cars and a few stock CARLA cars.
-- A header with a 3/4 picture, the headline numbers and the paint swatches (the
-  car's factory colours, the scenario's own, or a custom colour).
+- A header with a turntable picture (24 views, drag to turn), the headline numbers,
+  the paint swatches (the car's factory colours, the scenario's own, or a custom
+  colour) and a plate text with a state style.
 - A **data set** selector and one page per subsystem (Powertrain, Battery & energy,
   Brakes & regen, Tires, Aero & road load, Body), laid out like CarMaker's vehicle
   data set. Each backend keeps its own model of a car: the CARLA data set comes from
