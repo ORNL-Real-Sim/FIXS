@@ -119,6 +119,8 @@ if WINDOWS:
     _WAIT_TIMEOUT = 0x102
     _CREATE_SUSPENDED = 0x00000004
     _JOB_KILL_ON_CLOSE = 0x00002000
+    # Lets a child that asks (CREATE_BREAKAWAY_FROM_JOB) outlive the run, e.g. an app's post-run video step.
+    _JOB_BREAKAWAY_OK = 0x00000800
     _JobObjectExtendedLimitInformation = 9
     _TH32CS_SNAPPROCESS = 0x00000002
     _INVALID_HANDLE = ctypes.c_void_p(-1).value
@@ -573,7 +575,7 @@ class Leash:
         h = _k32.CreateJobObjectW(None, None)
         if h:
             info = _JOB_EXTENDED_LIMITS()
-            info.BasicLimitInformation.LimitFlags = _JOB_KILL_ON_CLOSE
+            info.BasicLimitInformation.LimitFlags = _JOB_KILL_ON_CLOSE | _JOB_BREAKAWAY_OK
             if _k32.SetInformationJobObject(h, _JobObjectExtendedLimitInformation,
                                             ctypes.byref(info), ctypes.sizeof(info)):
                 self._job = h

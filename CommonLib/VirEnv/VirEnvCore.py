@@ -167,6 +167,8 @@ class VirEnvCore:
         #: waiting for the rest of the co-simulation reads this; without it the two
         #: are indistinguishable in a tick total and have opposite fixes.
         self.lastRecvSeconds = 0.0
+        #: Optional () -> context manager the exchange's recv runs inside; None runs it bare.
+        self.recvWait = None
 
     # ------------------------------------------------------------------ setup
     def setBackend(self, be):
@@ -306,19 +308,23 @@ class VirEnvCore:
         self._lastFeedSlot = slot
         self.lastRecvSeconds = 0.0
         if onUpdate and self.ENABLE_REALSIM:
-            _t0 = _time.monotonic()
+            _t0 = _time.perf_counter()
             try:
-                fixs.recv()
+                if self.recvWait is None:
+                    fixs.recv()
+                else:
+                    with self.recvWait():
+                        fixs.recv()
             except fixs.Shutdown:
-                self.lastRecvSeconds = _time.monotonic() - _t0
+                self.lastRecvSeconds = _time.perf_counter() - _t0
                 return (StepErr.ERROR_STEP_RECV,
                         'RealSim: traffic simulator ended the run')
             except Exception as exc:                            # noqa: BLE001
-                self.lastRecvSeconds = _time.monotonic() - _t0
+                self.lastRecvSeconds = _time.perf_counter() - _t0
                 return (StepErr.ERROR_STEP_RECV,
                         'RealSim: Receive from traffic simulator failed: %s' % exc)
             simStateRecv, simTimeRecv = fixs.sim.state, fixs.sim.time
-            self.lastRecvSeconds = _time.monotonic() - _t0
+            self.lastRecvSeconds = _time.perf_counter() - _t0
         elif onUpdate:
             # No transport: the caller pre-filled Msg_c.VehDataRecv_um itself.
             simTimeRecv = simTime

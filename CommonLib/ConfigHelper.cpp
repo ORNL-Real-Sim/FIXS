@@ -164,6 +164,7 @@ int ConfigHelper::parseConfig(string configName) {
 		if (!SuppressDefaultMessages) printf("\nWill disable verbose log as default!\n");
 	}
 	SimulationSetup.EnableTimingReport = node["EnableTimingReport"] ? parserFlag(node, "EnableTimingReport") : false;
+	SimulationSetup.PublishSubscribedOnly = node["PublishSubscribedOnly"] ? parserFlag(node, "PublishSubscribedOnly") : false;
 	// SubEgoOnly (FIXS #158 Stage B+). Default true preserves legacy FIXS
 	// DriverModel behavior; set to false in the par-file to enable the
 	// per-tick send/recv path that the DSProxy + DriverModel relay needs.
@@ -243,8 +244,8 @@ int ConfigHelper::parseConfig(string configName) {
 		parserStringVector(node, "VehicleMessageField", SimulationSetup.VehicleMessageField);
 	}
 	else {
-		SimulationSetup.VehicleMessageField = { "id", "type", "speed", "positionX", "positionY", "positionZ", "heading", "color", "linkId", "laneId", "distanceTravel", "acceleration", "speedDesired", "acceleartionDesired", "hasPrecedingVehicle", "precedingVehicleId", "precedingVehicleDistance", "precedingVehicleSpeed", "signalLightDistance", "signalLightColor", "speedLimit", "speedLimitNext", "speedLimitChangeDistance", "linkIdNext", "grade" , "activeLaneChange", "signalLightId", "signalLightHeadId", "lightIndicators"};
-		if (!SuppressDefaultMessages) printf("\nWill use all available vehicle message field!\n");
+		SimulationSetup.VehicleMessageField = { "id", "type", "speed", "positionX", "positionY", "positionZ", "heading", "color", "linkId", "laneId", "distanceTravel", "acceleration", "speedDesired", "hasPrecedingVehicle", "precedingVehicleId", "precedingVehicleDistance", "precedingVehicleSpeed", "signalLightDistance", "signalLightColor", "speedLimit", "speedLimitNext", "speedLimitChangeDistance", "linkIdNext", "grade" , "activeLaneChange", "signalLightId", "signalLightHeadId", "lightIndicators"};
+		if (!SuppressDefaultMessages) printf("\nNo VehicleMessageField in the config: using the default fields.\n");
 	}
 
 

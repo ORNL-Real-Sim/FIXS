@@ -18,7 +18,7 @@ connects to TrafficLayer over Ethernet. The CarMaker side of the CarMaker setup
 The Simulink templates are being reworked: the RealSim blocks are to become a
 Simulink library ([#110](https://github.com/ORNL-Real-Sim/FIXS/issues/110)), placed
 automatically ([#107](https://github.com/ORNL-Real-Sim/FIXS/issues/107)). The
-Simulink sections below describe the templates as of 0.9.0.
+Simulink sections below describe the templates before that rework.
 
 ## Table of Contents
 <!-- TOC -->

@@ -115,7 +115,9 @@ def test_legacy_placement_flag_falls_back(machine, monkeypatch, capsys):
     monkeypatch.setattr(import_map, "repo_file", repo_file)
     marker = place_tls.tls_marker(str(machine["root"]), MAP)
     os.makedirs(os.path.dirname(marker), exist_ok=True)
-    open(marker, "w").close()
+    # Placed from this very table, so the run stops at "already placed".
+    with open(marker, "w", encoding="utf-8") as fh:
+        fh.write(f"placed\ntable={place_tls.table_digest(machine['table'])}\n")
 
     assert _run_main(monkeypatch, machine["table"], "--legacy-placement") == 0
     out = capsys.readouterr().out

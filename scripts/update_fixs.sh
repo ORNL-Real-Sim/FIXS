@@ -70,11 +70,22 @@ if [[ -n "$ROOT" ]]; then
 fi
 API="https://api.github.com/repos/$REPO"
 DEPS_TAG="fixs-native-deps"     # rolling release carrying the packed native runtimes
-CURL=(curl -fsSL -H 'User-Agent: fixs-fetch' -H 'Accept: application/vnd.github+json')
+# GitHub API calls only. With GITHUB_TOKEN set (as in CI) they are authenticated: anonymous
+# calls share 60 an hour with everything else leaving the same IP address.
+CURL=(curl -sSL -H 'User-Agent: fixs-fetch' -H 'Accept: application/vnd.github+json')
+if [[ -n "${GITHUB_TOKEN:-}" ]]; then CURL+=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fixs-fetch-XXXXXX")"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
+
+api_get() {  # api_get <url> <file>: on failure, says GitHub's own reason, not a bare status
+    local code
+    code="$("${CURL[@]}" -o "$2" -w '%{http_code}' "$1")" || return 1
+    [[ "$code" == 200 ]] && return 0
+    echo "[ERROR] GitHub API returned $code for $1: $(grep -o '"message":[[:space:]]*"[^"]*"' "$2" | head -n1)" >&2
+    return 1
+}
 
 # --- Which native runtime belongs on this machine ----------------------------
 # Detected, not assumed: this script also runs under Git Bash / MSYS on Windows,
@@ -105,7 +116,7 @@ json_field() {  # json_field <file> <field> -> first top-level "field":"value"
 # a jq dependency without hand-rolling a JSON parser.
 # ---------------------------------------------------------------------------
 installable_releases() {  # -> TAB-separated: tag, sha7, published(date), rolling|pinned
-    "${CURL[@]}" "$API/releases?per_page=30" \
+    api_get "$API/releases?per_page=30" "$TMP_DIR/releases.json" && cat "$TMP_DIR/releases.json" \
       | grep -o '"tag_name":[[:space:]]*"[^"]*"\|"target_commitish":[[:space:]]*"[^"]*"\|"draft":[[:space:]]*[a-z]*\|"prerelease":[[:space:]]*[a-z]*\|"published_at":[[:space:]]*"[^"]*"\|"browser_download_url":[[:space:]]*"[^"]*"' \
       | awk -F'"' '
           function flush() {
@@ -255,7 +266,7 @@ if [[ -n "$ZIP_FILE" ]]; then
     SHA="local"; PUBLISHED_AT="(local zip)"; PRERELEASE="false"
 else
     RELEASE_JSON="$TMP_DIR/release.json"
-    "${CURL[@]}" "$API/releases/tags/$VERSION" -o "$RELEASE_JSON" \
+    api_get "$API/releases/tags/$VERSION" "$RELEASE_JSON" \
         || { echo "[ERROR] Could not find FIXS release '$VERSION' at $REPO." >&2; exit 1; }
 
     # ---------------------------------------------------------------------------
@@ -411,7 +422,7 @@ echo "  normalized $normalized script(s) to LF"
 # install dies with "Unable to locate SUMO library directory".
 echo "Fetching the native runtime from the '$DEPS_TAG' release ..."
 DEPS_JSON="$TMP_DIR/native-deps.json"
-"${CURL[@]}" "$API/releases/tags/$DEPS_TAG" -o "$DEPS_JSON" \
+api_get "$API/releases/tags/$DEPS_TAG" "$DEPS_JSON" \
     || { echo "[ERROR] Could not read the '$DEPS_TAG' release at $REPO." >&2; exit 1; }
 # ---------------------------------------------------------------------------
 # Pick ONE native-runtime asset. See the long note in update_fixs.ps1: this was

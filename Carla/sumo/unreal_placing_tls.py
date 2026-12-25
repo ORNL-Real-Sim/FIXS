@@ -2,6 +2,7 @@ import unreal
 import sys
 import os
 import csv
+import math
 from collections import defaultdict
 import importlib
 
@@ -74,6 +75,16 @@ def load_bp_class(path: str):
 # see clear_previously_placed().
 GROUP_LABEL_PREFIX = "TrafficLightGroup"
 HEAD_LABEL_PREFIX = "TrafficLight"
+GANTRY_LABEL_PREFIX = "FIXS_Gantry_"
+
+# Mast arms from tl_gantry.py's table (place_tls.py passes it when one exists).
+GANTRY_TABLE_PATH = os.environ.get("FIXS_TL_GANTRY_TABLE", "").strip()
+# Head housing top above the head actor's origin, and the arm's gap above it (cm).
+HEAD_TOP_CM = 140.0
+ARM_GAP_CM = 25.0
+POST_DIAMETER_CM, ARM_DIAMETER_CM, HANGER_DIAMETER_CM = 25.0, 16.0, 6.0
+GANTRY_MESH = "/Engine/BasicShapes/Cylinder"
+GANTRY_MATERIAL = "/Game/Carla/Static/TrafficLight/Materials/MI_TrafficLight_Pole"
 
 
 def clear_previously_placed():
@@ -92,11 +103,15 @@ def clear_previously_placed():
     below are exactly the ones this script assigns, which keeps it from touching
     lights that were authored into the map by hand or shipped with it.
     """
-    removed_heads = removed_groups = 0
+    removed_heads = removed_groups = removed_gantry = 0
     for actor in unreal.EditorLevelLibrary.get_all_level_actors():
         try:
             label = actor.get_actor_label()
         except Exception:
+            continue
+        if label.startswith(GANTRY_LABEL_PREFIX) and isinstance(actor, unreal.StaticMeshActor):
+            if unreal.EditorLevelLibrary.destroy_actor(actor):
+                removed_gantry += 1
             continue
         if not label.startswith(HEAD_LABEL_PREFIX):
             continue
@@ -111,10 +126,10 @@ def clear_previously_placed():
             else:
                 removed_heads += 1
 
-    if removed_heads or removed_groups:
+    if removed_heads or removed_groups or removed_gantry:
         unreal.log_warning(
-            f"placing_tls.py: removed {removed_heads} head(s) and {removed_groups} "
-            f"group(s) from a previous placement before re-placing."
+            f"placing_tls.py: removed {removed_heads} head(s), {removed_groups} "
+            f"group(s) and {removed_gantry} gantry part(s) from a previous placement before re-placing."
         )
     return removed_heads, removed_groups
 
@@ -152,6 +167,7 @@ unreal.log_warning(f"placing_tls.py START: reading {TLS_TABLE_PATH}")
 # Build groups: junction_id -> list[(unreal_location, unreal_rotation)]
 # ----------------------------
 trafficlight_groups = defaultdict(list)
+approach_heads = defaultdict(list)  # approach_id -> head unreal locations (before the lift)
 seen_link_keys = set()  # (junction_id, link_id)
 
 required_cols = {"junction_id", "link_id", "x", "y", "z", "heading"}
@@ -195,6 +211,8 @@ with open(TLS_TABLE_PATH, newline="") as f:
         )
 
         trafficlight_groups[junction_id].append((trafficlight_unreal_location, trafficlight_unreal_rotation))
+        if (row.get("approach_id") or "").strip():
+            approach_heads[row["approach_id"].strip()].append(trafficlight_unreal_location)
 
 unreal.log_warning(
     f"Parsed {len(seen_link_keys)} unique (junction_id, link_id) entries across "
@@ -252,6 +270,74 @@ for junction_id, trafficlight_transforms in trafficlight_groups.items():
     group_actor.set_editor_property("TrafficLights", current_list)
 
 unreal.log_warning(f"placing_tls.py DONE: spawned {spawned_groups} groups and {spawned_heads} heads.")
+
+
+def sumo_to_unreal(x, y, z):
+    loc, rot = TrafficLightHelper.create_sumo_transform(x, y, z, 0.0)
+    carla_loc, carla_rot = TrafficLightHelper.sumo_transform_to_carla_transform(loc, rot)
+    return TrafficLightHelper.carla_transform_to_unreal_transform(carla_loc, carla_rot)[0]
+
+
+def spawn_segment(label, a, b, diameter_cm, mesh, material):
+    """A cylinder from a to b (Unreal cm); the engine cylinder is 100 cm long along its Z."""
+    dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+    length = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if length < 1.0:
+        return None
+    rot = unreal.Rotator(roll=0.0, pitch=-math.degrees(math.acos(max(-1.0, min(1.0, dz / length)))),
+                         yaw=math.degrees(math.atan2(dy, dx)))
+    mid = unreal.Vector((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+    actor = unreal.EditorLevelLibrary.spawn_actor_from_class(unreal.StaticMeshActor, mid, rot)
+    if not actor:
+        return None
+    comp = actor.static_mesh_component
+    comp.set_static_mesh(mesh)
+    if material:
+        comp.set_material(0, material)
+    actor.set_actor_scale3d(unreal.Vector(diameter_cm / 100.0, diameter_cm / 100.0, length / 100.0))
+    # Visual only: no collision, so vehicle physics and existing sensors are unchanged.
+    comp.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+    actor.set_actor_enable_collision(False)
+    actor.set_actor_label(label, mark_dirty=True)
+    actor.set_folder_path("FIXS_Gantry")
+    return actor
+
+
+def spawn_gantries(path):
+    mesh = unreal.load_asset(GANTRY_MESH)
+    if not mesh:
+        raise RuntimeError(f"Gantry mesh not found: {GANTRY_MESH}")
+    material = unreal.load_asset(GANTRY_MATERIAL)
+    if not material:
+        unreal.log_warning(f"placing_tls.py: {GANTRY_MATERIAL} not found; gantries keep the default material.")
+    spawned = 0
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            aid = row["approach_id"]
+            post = sumo_to_unreal(float(row["post_x"]), float(row["post_y"]), float(row["z"]))
+            end = sumo_to_unreal(float(row["arm_end_x"]), float(row["arm_end_y"]), float(row["z"]))
+            heads = approach_heads.get(aid, [])
+            head_z = max((h.z for h in heads), default=post.z) + TRAFFICLIGHT_Z_OFFSET_CM
+            arm_z = head_z + HEAD_TOP_CM + ARM_GAP_CM
+            tag = GANTRY_LABEL_PREFIX + "".join(c if c.isalnum() or c in "-_" else "_" for c in aid)
+            parts = [
+                spawn_segment(tag + "_post", unreal.Vector(post.x, post.y, post.z - 30.0),
+                              unreal.Vector(post.x, post.y, arm_z + 60.0), POST_DIAMETER_CM, mesh, material),
+                spawn_segment(tag + "_arm", unreal.Vector(post.x, post.y, arm_z),
+                              unreal.Vector(end.x, end.y, arm_z), ARM_DIAMETER_CM, mesh, material),
+            ]
+            for k, h in enumerate(heads):
+                top = h.z + TRAFFICLIGHT_Z_OFFSET_CM + HEAD_TOP_CM
+                parts.append(spawn_segment(f"{tag}_hanger{k}", unreal.Vector(h.x, h.y, top),
+                                           unreal.Vector(h.x, h.y, arm_z), HANGER_DIAMETER_CM, mesh, material))
+            spawned += sum(1 for p in parts if p)
+    unreal.log_warning(f"placing_tls.py: spawned {spawned} gantry part(s) from {path}")
+
+
+if GANTRY_TABLE_PATH:
+    if not os.path.isfile(GANTRY_TABLE_PATH):
+        raise RuntimeError(f"FIXS_TL_GANTRY_TABLE does not exist: {GANTRY_TABLE_PATH}")
+    spawn_gantries(GANTRY_TABLE_PATH)
 
 # Optional: save all dirty packages, comment out if not needed
 unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True)

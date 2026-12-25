@@ -1,8 +1,7 @@
 # #156 — VISSIM `DrivingSimulatorProxy.dll` design proposal
 
 > Status: draft, evidence-backed by probes under
-> [`tests/Vissim/Probes/`](../tests/Vissim/Probes/). Targets Milestone 0.9.0,
-> closes the design half of [#156](https://github.com/ORNL-Real-Sim/FIXS/issues/156),
+> [`tests/Vissim/Probes/`](../tests/Vissim/Probes/). Closes the design half of [#156](https://github.com/ORNL-Real-Sim/FIXS/issues/156),
 > unblocks [#101](https://github.com/ORNL-Real-Sim/FIXS/issues/101).
 >
 > Scope of empirical work so far: **VISSIM 2022 only**. 2026 parity for the
@@ -32,8 +31,8 @@
 ## Staged implementation plan
 
 Five stages. Each is independently shippable and adds bounded value; later
-stages presuppose earlier ones land. Stages A–D are 0.9.0 scope; Stage E
-is a follow-up milestone.
+stages presuppose earlier ones land. Stages A–D are #156's milestone scope;
+Stage E is a follow-up milestone.
 
 ### Stage A — TrafficLayer ↔ DSProxy plumbing (no XIL, no DriverModel changes)
 
@@ -48,7 +47,7 @@ yet, no DriverModel interaction, no behavior change for current scenarios.
   ported to C++.
 - `CommonLib/ConfigHelper`: parse new `VissimDSProxy:` block.
 - `CommonLib/TrafficHelper` (or a sibling sub-module —
-  `TrafficHelper.cpp` is ~1743 lines and on the 0.8.0 refactor list, so
+  `TrafficHelper.cpp` is ~1743 lines and on the refactor list, so
   prefer adding alongside): new "DSProxy mode" code path. When
   `VissimDSProxy.Enable: true`, TrafficLayer spawns VISSIM via
   `VISSIM_Connect`, drives the tick from there, and bypasses the existing
@@ -198,12 +197,12 @@ signal sequences (allowing for tick-alignment improvements).
 
 **ProprietaryFiles change required:** no.
 
-### Stage E — Cleanup / deprecation (later milestone — explicitly NOT 0.9.0)
+### Stage E — Cleanup / deprecation (later milestone)
 
-**Goal:** Once B′ is proven across all scenarios in 0.9.0, retire the
+**Goal:** Once B′ is proven across all scenarios, retire the
 duplicate code paths that DSProxy replaced.
 
-**What might change** (deferred — depends on 0.9.0 retro):
+**What might change** (deferred — depends on the Stage A–D retro):
 
 - Retire DriverModel signal-table path entirely (the #129 TODOs go away)
 - Retire COM signal enumeration in TrafficLayer
@@ -213,7 +212,7 @@ duplicate code paths that DSProxy replaced.
   [doc/CarMakerDoc.md](CarMakerDoc.md) to recommend DSProxy as the
   canonical VISSIM coupling path
 
-**Explicitly NOT in 0.9.0 scope.** Per #156's body, "Removing the
+**Explicitly NOT in Stage A–D scope.** Per #156's body, "Removing the
 DriverModel path even if option 2 is chosen — staged deprecation in a
 later milestone."
 
@@ -283,7 +282,7 @@ SimulationSetup:
     # AND Enable: true. Switches the VISSIM coupling from today's COM-driven
     # path to DSProxy. TrafficLayer spawns VISSIM via DSProxy in this mode.
     VissimDSProxy:
-        Enable: false                # default off; flip to true for CarMaker-VISSIM and 0.9.0 scenarios
+        Enable: false                # default off; flip to true for CarMaker-VISSIM scenarios
         NetworkFile: scenario.inpx   # required when Enable: true
         VissimVersion: 2022          # 2022 | 2026 ; selects versionNo (2200/2600) + DLL path
         SimulatorFrequency: 10       # Hz; sub-frame interpolation if > VISSIM internal step

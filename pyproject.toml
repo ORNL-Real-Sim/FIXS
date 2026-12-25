@@ -22,7 +22,11 @@ dependencies = [
     "pytest",
     "pyyaml",
     "shapely",
+    # Carla/utils/tl_gantry.py projects a RoadRunner GeoJSON (lon/lat) into the SUMO net's frame.
+    "pyproj",
     "lxml",
+    # CommonLib/fixs/batch.py reads and writes run sheets (run_cosim --batch).
+    "openpyxl",
     # ViewSetup camera windows, recordings and their HUD (Carla/VirEnv/CarlaViews.py, CarlaHud.py).
     "opencv-python",
     "pillow",

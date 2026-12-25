@@ -306,8 +306,7 @@ pause
 
 ### VISSIM
 
-> **Status (2026-06-05):** CarMaker-VISSIM co-simulation is a Milestone 0.9.0
-> deliverable, tracked by [#101](https://github.com/ORNL-Real-Sim/FIXS/issues/101)
+> **Status (2026-06-05):** CarMaker-VISSIM co-simulation is tracked by [#101](https://github.com/ORNL-Real-Sim/FIXS/issues/101)
 > (`VirtualEnvironment.lib` changes) and **gated on
 > [#156](https://github.com/ORNL-Real-Sim/FIXS/issues/156)**, the design ticket
 > for the VISSIM DLL path (DriverModel.dll vs DrivingSimulator.dll) and the
