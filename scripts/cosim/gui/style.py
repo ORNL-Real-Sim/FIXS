@@ -2,7 +2,7 @@
 text in both light and dark themes, captions, and help text.
 
 Rules every screen follows (the audit in tests/Python/unit/test_gui_style.py checks them):
-  * no <small> in rich text and no font below BASE_PT - 1; secondary text is muted by
+  * no small-tag in rich text and no font below BASE_PT - 1; secondary text is muted by
     colour, never by size,
   * colours come from the palette (muted(), accent()), never a fixed grey that vanishes
     on a dark background,

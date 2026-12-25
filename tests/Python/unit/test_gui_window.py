@@ -65,6 +65,13 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def _own_gui_state(tmp_path, monkeypatch):
+    """The window remembers panels, cars and CARLA folders; keep that out of ~/.fixs."""
+    from gui import core
+    monkeypatch.setattr(core, "gui_state_path", lambda: str(tmp_path / "gui_state.json"))
+
+
 @pytest.fixture
 def win(qapp):
     w = gui_app.MainWindow(engine="run_cosim.py", backend=FakeBackend())
@@ -94,7 +101,7 @@ def test_opens_on_the_last_setup_and_runs_it_as_is(win):
     assert rt.config_box.currentData() == "C:/fixs/apps/mlk/scen_a.yaml"
     assert not rt.sumo_gui.isChecked()
     assert _args(win) == ["--profile", "mlk_headless"]
-    assert rt.command.text().endswith("--profile mlk_headless")
+    assert rt.command.toPlainText().endswith("--profile mlk_headless")
 
 
 def test_only_what_changed_is_passed(win):
@@ -148,3 +155,45 @@ def test_log_filter(qapp):
     assert log.view.toPlainText() == "[cosim]   DEAD SUMO exited"
     log.filter.setCurrentText("SUMO")
     assert log.view.toPlainText() == "[SUMO] up"
+
+
+def test_a_saved_carla_change_reaches_the_run_tab(win, qapp):
+    """The Machine tab's save re-reads the machine; the Run tab and header follow."""
+    rt, mt = win.run_tab, win.machine_tab
+    assert "Source build" in rt.carla_text.text()
+    reloads = []
+    win.machineChanged.connect(lambda: reloads.append(1))
+    win.backend.version = lambda **_: {**FakeBackend().version(), "carla_mode": "packaged",
+                                       "carla_root": "D:/CARLA_0.9.15", "ue4_root": None}
+    win.refresh_fingerprint()
+    _pump(qapp, lambda: "Packaged" in rt.carla_text.text())
+    assert reloads and "Packaged release" in win.header.text()
+    assert mt._mode() == "packaged" and mt.carla_root.text() == os.path.normpath("D:/CARLA_0.9.15")
+
+
+def test_switching_carla_mode_keeps_each_folder_and_says_it_is_not_saved(win):
+    mt = win.machine_tab
+    src = next(b for b in mt.mode_group.buttons() if b.property("mode") == "source")
+    pkg = next(b for b in mt.mode_group.buttons() if b.property("mode") == "packaged")
+    pkg.setChecked(True)
+    assert mt.carla_root.text() == "" and "Not saved" in mt.setup_state.text()
+    assert mt.setup_btn.isEnabled()
+    mt.carla_root.setText("D:/CARLA_pkg")
+    mt._edited()
+    from gui import core
+    core.remember_carla_folders("packaged", "D:/CARLA_pkg")
+    src.setChecked(True)
+    assert mt.carla_root.text() == os.path.normpath("C:/carla")       # the saved source folder
+    assert "In use" in mt.setup_state.text() and not mt.setup_btn.isEnabled()
+    pkg.setChecked(True)
+    assert mt.carla_root.text() == os.path.normpath("D:/CARLA_pkg")
+
+
+def test_setups_list_is_optional_and_mirrors_the_combo(win):
+    rt = win.run_tab
+    assert not rt.list_panel.isVisibleTo(win)
+    rt.list_btn.setChecked(True)
+    assert rt.list_panel.isVisibleTo(win)
+    rt.setup_box.setCurrentIndex(rt.setup_box.findData("uga_default"))
+    assert rt.setup_list.currentItem().data(0x0100) == "uga_default"
+    assert rt.request().setup == "uga_default"

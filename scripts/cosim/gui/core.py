@@ -239,7 +239,8 @@ def scenario_summary(path):
 # Choices the window keeps per scenario (the car and its paint)
 # --------------------------------------------------------------------------- #
 def gui_state_path():
-    return os.path.join(os.path.expanduser("~"), ".fixs", "gui_state.json")
+    return os.environ.get("FIXS_GUI_STATE") or os.path.join(os.path.expanduser("~"), ".fixs",
+                                                           "gui_state.json")
 
 
 def load_gui_state():
@@ -292,6 +293,35 @@ def set_route_choice(config, path):
     else:
         routes.pop(key, None)
     save_gui_state(doc)
+
+
+def ui_pref(key, default=None):
+    """A window preference (a panel shown or hidden), kept across sessions."""
+    return load_gui_state().get("ui", {}).get(key, default)
+
+
+def set_ui_pref(key, value):
+    doc = load_gui_state()
+    doc.setdefault("ui", {})[key] = value
+    save_gui_state(doc)
+
+
+def carla_folders():
+    """{mode: {"carla_root", "ue4_root"}}: the folders last used for each CARLA mode, so
+    switching between a source build and a packaged release does not lose either path."""
+    return dict(load_gui_state().get("carla_folders", {}))
+
+
+def remember_carla_folders(mode, carla_root=None, ue4_root=None):
+    if mode not in ("source", "packaged") or not carla_root:
+        return
+    doc = load_gui_state()
+    ent = {"carla_root": carla_root}
+    if ue4_root:
+        ent["ue4_root"] = ue4_root
+    if doc.get("carla_folders", {}).get(mode) != ent:
+        doc.setdefault("carla_folders", {})[mode] = ent
+        save_gui_state(doc)
 
 
 # --------------------------------------------------------------------------- #
