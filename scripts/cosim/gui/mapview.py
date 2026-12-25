@@ -259,6 +259,7 @@ class MapView(QGraphicsView):
             else:
                 _polygon(by_color.setdefault(LANE_FILL.get(typ, "#50545B"), QPainterPath()), data, pts)
         for key, path in by_color.items():
+            path.setFillRule(Qt.FillRule.WindingFill)   # lanes overlap at junctions
             item = QGraphicsPathItem(path)
             if isinstance(key, tuple):
                 item.setPen(QPen(QColor("#50545B"), 3.3 * key[1], Qt.PenStyle.SolidLine,
@@ -283,6 +284,7 @@ class MapView(QGraphicsView):
             path = QPainterPath()
             for pts in data.crosswalks:
                 _polygon(path, data, pts)
+            path.setFillRule(Qt.FillRule.WindingFill)
             item = QGraphicsPathItem(path)
             item.setPen(QPen(QColor(255, 255, 255, 200), 0.15))
             item.setBrush(QColor(255, 255, 255, 110))
