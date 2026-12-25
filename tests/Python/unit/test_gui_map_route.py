@@ -285,7 +285,7 @@ def test_route_editing_in_the_view(qt):
         return d.to_scene(*d.net_to_disp(*sh[int(frac * (len(sh) - 1))]))
 
     v._place("start", at("-e3", 0.2))
-    assert v.route is None and dlg.view.tool == "end"      # the dialog offers the end next
+    assert v.route is None and v.next_action() == "end"    # the next click places the end
     v._place("end", at("-e120", 0.8))
     assert len(v.route.edges) == 21 and seen[-1] is v.route
     v._place("via", at("-e71", 0.5))
