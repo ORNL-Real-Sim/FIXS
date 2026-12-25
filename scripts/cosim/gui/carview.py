@@ -655,7 +655,7 @@ class CarDialog(QDialog):
         for w in (self.plate_edit, self.plate_style_box, self.plate_own, self.plate_pic):
             w.setVisible(has)
         if has:
-            self.plate_note.setText("The plate shows here only: CARLA runs keep the car's own plate.")
+            self.plate_note.setText("CARLA letters it on a car built with a plate part; older builds keep their own.")
         elif v.get("cached") and can_render(v):
             self.plate_note.setText("The plate appears once the preview is rendered.")
         else:

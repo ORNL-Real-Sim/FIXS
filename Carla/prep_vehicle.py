@@ -147,11 +147,18 @@ def prep(bundle, blender=None, allow_mismatch=False, keep_work=False):
         np.savez_compressed(os.path.join(work, "parts.npz"), **arrays)
         _write_json(os.path.join(work, "parts.json"), meta)
         fbx = os.path.join(m["dir"], vmanifest.RIG_FBX)
-        run_blender(blender, ["rig", work, fbx, repr(src["decimate"])])
+        plate_fbx = os.path.join(m["dir"], vmanifest.RIG_PLATE_FBX)
+        if os.path.isfile(plate_fbx):
+            os.remove(plate_fbx)
+        run_blender(blender, ["rig", work, fbx, repr(src["decimate"])]
+                    + ([plate_fbx] if meta["plate_parts"] else []))
         with open(os.path.join(work, "rig_stats.json"), "r", encoding="utf-8") as fh:
             report["rig"] = json.load(fh)
         report["rig"]["fbx"] = vmanifest.RIG_FBX
         report["rig"]["sha256"] = sha256_of(fbx)
+        if meta["plate_parts"]:
+            report["rig"]["plate"] = {"fbx": vmanifest.RIG_PLATE_FBX, "sha256": sha256_of(plate_fbx),
+                                      "triangles": report["rig"].get("plate", {}).get("triangles")}
 
         tex_dest = os.path.join(m["dir"], vmanifest.RIG_TEXTURES)
         if os.path.isdir(tex_dest):
