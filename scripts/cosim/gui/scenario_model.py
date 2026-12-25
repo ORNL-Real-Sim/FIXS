@@ -42,90 +42,202 @@ SUB_TYPES = {
     "SignalSubscription": {"intersection": ("name", "id", "all")},
     "DetectorSubscription": {"detector": ("pattern", "name", "id")},
 }
+SUB_NOUN = {"VehicleSubscription": "vehicle subscription", "SignalSubscription": "signal subscription",
+            "DetectorSubscription": "detector subscription"}
 CLIENT_SECTIONS = ("ApplicationSetup", "XilSetup")
 CARLA_TICKS = (0, 0.1, 0.05, 0.025, 0.02, 0.01)
 
-# Field specs per block kind: (section, key, label, type, default, choices).
-# Types: bool, int, float, str, enum, list (comma-separated strings).
-FIELDS = {
-    "traffic": [
-        ("SimulationSetup", "SelectedTrafficSimulator", "Simulator", "enum", "SUMO", ("SUMO", "VISSIM")),
-        ("SimulationSetup", "TrafficSimulatorIP", "Address", "str", "127.0.0.1", None),
-        ("SimulationSetup", "TrafficSimulatorPort", "Port", "int", 1337, None),
-        ("SumoSetup", "SpeedMode", "Speed mode", "int", 0, None),
-        ("SumoSetup", "LaneChangeMode", "Lane-change mode", "int", -1, None),
-        ("SumoSetup", "ExecutionOrder", "Execution order", "int", 1, None),
-        ("SumoSetup", "EgoKeepRoute", "Ego keepRoute", "int", 6, None),
-        ("SumoSetup", "NumClients", "TraCI clients", "int", 1, None),
-        ("SumoSetup", "EnableGuiFollow", "sumo-gui follows a vehicle", "bool", False, None),
-        ("SumoSetup", "GuiCenteredViewId", "Follow vehicle", "str", "ego", None),
-    ],
-    "hub": [
-        ("SimulationSetup", "SimulationEndTime", "End time (s)", "float", 90000, None),
-        ("SimulationSetup", "WarmUpUntilEgoEntry", "Warm up until the ego enters", "bool", False, None),
-        ("SimulationSetup", "WarmUpTime", "Warm up until time (s)", "float", 0, None),
-        ("SimulationSetup", "EnableExternalDynamics", "External dynamics", "bool", False, None),
-        ("SimulationSetup", "EnableVerboseLog", "Verbose log", "bool", False, None),
-        ("SimulationSetup", "TrafficLayerIP", "TrafficLayer address", "str", "", None),
-    ],
-    "carla": [
-        ("CarlaSetup", "EnableCosimulation", "Enabled", "bool", True, None),
-        ("CarlaSetup", "EnablePythonBackend", "Python bridge", "bool", True, None),
-        ("CarlaSetup", "CarlaClientIP", "TrafficLayer address", "str", "127.0.0.1", None),
-        ("CarlaSetup", "CarlaMapName", "Map", "str", "Town01", None),
-        ("CarlaSetup", "CarlaTimeStep", "World step (s)", "float", 0.0, None),
-        ("CarlaSetup", "EgoBlueprint", "Ego car", "str", "vehicle.tesla.model3", None),
-        ("CarlaSetup", "EgoColor", "Ego paint (R,G,B)", "str", "", None),
-        ("CarlaSetup", "InterestedIds", "Interested ids", "list", ["ego"], None),
-        ("CarlaSetup", "CenteredViewId", "Spectator follows", "str", "ego", None),
-        ("CarlaSetup", "SpareVehiclePool", "Spare vehicle pool", "int", 0, None),
-        ("CarlaSetup", "RealtimePacing", "Real-time pacing", "bool", False, None),
-    ],
-    "carla_server": [
-        ("CarlaSetup", "CarlaServerIP", "Address", "str", "127.0.0.1", None),
-        ("CarlaSetup", "CarlaServerPort", "Port", "int", 2000, None),
-    ],
-    "carmaker": [
-        ("CarMakerSetup", "EnableCosimulation", "Enabled", "bool", False, None),
-        ("CarMakerSetup", "CarMakerIP", "Address", "str", "127.0.0.1", None),
-        ("CarMakerSetup", "CarMakerPort", "Port", "int", 7331, None),
-        ("CarMakerSetup", "EnableEgoSimulink", "Ego from Simulink", "bool", False, None),
-        ("CarMakerSetup", "SynchronizeTrafficSignal", "Synchronize signals", "bool", False, None),
-        ("CarMakerSetup", "TrafficSignalPort", "Signal port", "int", 2444, None),
-        ("CarMakerSetup", "MaxVehiclesSent", "Max vehicles sent", "int", 100, None),
-    ],
-    "xil": [
-        ("XilSetup", "EnableXil", "Enabled", "bool", False, None),
-        ("XilSetup", "AsServer", "TrafficLayer listens", "bool", False, None),
-        ("XilSetup", "Transport", "Transport", "enum", "inprocess", ("inprocess", "udp", "tcp")),
-    ],
-    "app": [
-        ("ApplicationSetup", "EnableApplicationLayer", "Application layer on", "bool", False, None),
-    ],
-    "datalog": [
-        ("DataLogSetup", "EnableDataLog", "Enabled", "bool", False, None),
-        ("DataLogSetup", "DataLogPath", "File", "str", "", None),
-        ("DataLogSetup", "DataLogWho", "Vehicles", "list", [], None),
-        ("DataLogSetup", "DataLogFields", "Fields", "list", [], None),
-    ],
-}
+class Field:
+    """One editable key: plain-words label, type (bool, int, float, str, enum, list),
+    the default the engine uses when the key is absent, and a one-line help."""
+
+    def __init__(self, sec, key, label, typ, default, choices=None, help=""):
+        self.sec, self.key, self.label, self.typ = sec, key, label, typ
+        self.default, self.choices, self.help = default, choices, help
+
+    def __iter__(self):
+        return iter((self.sec, self.key, self.label, self.typ, self.default, self.choices))
+
+
+F = Field
+SIM, SUMO, CARLA, CM, XIL, EGO, LOG = ("SimulationSetup", "SumoSetup", "CarlaSetup",
+                                       "CarMakerSetup", "XilSetup", "EgoSetup", "DataLogSetup")
+
+TRAFFIC_LINK = [
+    F(SIM, "TrafficSimulatorIP", "Address", "str", "127.0.0.1",
+      help="Where TrafficLayer reaches the traffic simulator."),
+    F(SIM, "TrafficSimulatorPort", "Port", "int", 1337,
+      help="TraCI port for SUMO, the driver-model DLL port for VISSIM."),
+]
 EGO_FIELDS = [
-    ("EgoSetup", "Id", "Id", "str", "", None),
-    ("EgoSetup", "Type", "Type in traffic", "str", "", None),
-    ("EgoSetup", "Dynamics", "Dynamics", "enum", "", ("", "traffic", "virenv")),
-    ("EgoSetup", "ActuationSource", "Actuation", "enum", "", ("", "simulator", "fixs", "user")),
-    ("EgoSetup", "Controller", "Controller", "str", "", None),
+    F(EGO, "Id", "Ego vehicle id", "str", "ego", help="The vehicle id of the ego in the traffic simulator."),
+    F(EGO, "Type", "Type in traffic", "str", "car", help="Vehicle type the traffic simulator gives the ego."),
+    F(EGO, "Dynamics", "What moves the ego", "enum", "", ("", "traffic", "virenv"),
+      help="traffic: the traffic simulator. virenv: the virtual environment's physics (CARLA)."),
+    F(EGO, "ActuationSource", "Who drives it", "enum", "", ("", "simulator", "fixs", "user"),
+      help="Who produces pedals and steering. user: the Controller below."),
+    F(EGO, "Controller", "Controller", "str", "",
+      help="A .py control law (plus arguments) called once per CARLA step; needs 'user' above."),
+]
+RUN_FIELDS = [
+    F(SIM, "SelectedTrafficSimulator", "Traffic simulator", "enum", "SUMO", ("SUMO", "VISSIM"),
+      help="Which simulator moves the background traffic."),
+    F(SIM, "SimulationEndTime", "End time (s)", "float", 90000,
+      help="Simulation time at which the run stops."),
+    F(SIM, "WarmUpUntilEgoEntry", "Warm up until the ego enters", "bool", False,
+      help="SUMO only: step without clients until the first subscribed ego is in the network."),
+    F(SIM, "WarmUpTime", "Warm up until time (s)", "float", 0,
+      help="SUMO only: jump to this simulation time before clients join. Not with the option above."),
 ]
 
-PALETTE = (  # kind, title, hint
-    ("sumo", "SUMO", "traffic simulator"),
-    ("vissim", "VISSIM", "traffic simulator"),
-    ("app", "Application", "Python / Simulink controller"),
-    ("carla", "CARLA", "3D world, ego physics"),
-    ("carmaker", "CarMaker", "office or HIL"),
-    ("xil", "XIL", "Simulink / dSPACE rig"),
-    ("datalog", "Data log", "DataLogSetup"),
-    ("view", "View", "ViewSetup camera"),
+# Inspector groups per block kind: (group title, folded, [Field]).
+GROUPS = {
+    "traffic": [
+        ("Connection", False, [RUN_FIELDS[0]] + TRAFFIC_LINK),
+        ("SUMO", False, [
+            F(SUMO, "AutoStart", "FIXS starts SUMO", "bool", True,
+              help="Off: the run waits for you to start SUMO yourself."),
+            F(SUMO, "NumClients", "TraCI clients", "int", 1,
+              help="How many TraCI clients SUMO waits for before it steps."),
+            F(SUMO, "EnableGuiFollow", "sumo-gui follows a vehicle", "bool", False,
+              help="Keep sumo-gui centred on the vehicle below."),
+            F(SUMO, "GuiCenteredViewId", "Vehicle to follow", "str", "ego",
+              help="Vehicle id sumo-gui stays centred on."),
+        ]),
+        ("SUMO vehicle control", True, [
+            F(SUMO, "SpeedMode", "Speed mode", "int", 0,
+              help="SUMO speedMode bits for controlled vehicles (31: all checks on, 32: all off)."),
+            F(SUMO, "LaneChangeMode", "Lane-change mode", "int", -1,
+              help="-1 keeps SUMO's default; 512: strategic lane changes only."),
+            F(SUMO, "ExecutionOrder", "Execution order", "int", 1,
+              help="Order relative to other traffic simulators."),
+            F(SUMO, "EgoKeepRoute", "Ego keepRoute", "int", 6,
+              help="TraCI moveToXY keepRoute value used to place an externally driven ego."),
+        ]),
+    ],
+    "hub": [
+        ("Run", False, RUN_FIELDS[1:]),
+        ("Behaviour", False, [
+            F(SIM, "EnableExternalDynamics", "External dynamics", "bool", False,
+              help="An external model (e.g. Simulink) owns the vehicle response."),
+            F(SIM, "EnableVerboseLog", "Verbose log", "bool", False,
+              help="TrafficLayer writes a detailed log; slows the run."),
+        ]),
+        ("Network", True, [
+            F(SIM, "TrafficLayerIP", "TrafficLayer address", "str", "",
+              help="Address TrafficLayer serves its clients on."),
+        ]),
+    ],
+    "carla": [
+        ("Server: where CARLA runs", False, [
+            F(CARLA, "CarlaServerIP", "Server address", "str", "127.0.0.1",
+              help="This machine: FIXS launches CARLA. Another host: CARLA must already run there."),
+            F(CARLA, "CarlaServerPort", "Server port", "int", 2000,
+              help="CARLA's RPC port (CARLA's own default is 2000)."),
+            F(CARLA, "CarlaMapName", "Map", "str", "Town01",
+              help="CARLA map to load. An app usually sets it."),
+        ]),
+        ("Bridge: the co-simulation", False, [
+            F(CARLA, "EnablePythonBackend", "Python bridge", "bool", True,
+              help="On: the Python bridge. Off: TrafficLayer with the C++ VirCarlaEnv."),
+            F(CARLA, "CarlaTimeStep", "World step (s)", "float", 0.0,
+              help="CARLA world step; 0 = one step per 0.1 s traffic update. Must divide 0.1."),
+            F(CARLA, "RealtimePacing", "Real-time pacing", "bool", False,
+              help="Hold the run to wall-clock speed."),
+            F(CARLA, "CarlaClientIP", "TrafficLayer address", "str", "127.0.0.1",
+              help="Where the bridge reaches TrafficLayer. Its port is the link's: click the wire."),
+        ]),
+        ("Ego car in CARLA", False, [
+            F(CARLA, "EgoBlueprint", "Car model", "str", "vehicle.tesla.model3",
+              help="CARLA blueprint of the ego car."),
+            F(CARLA, "EgoColor", "Paint (R,G,B)", "str", "",
+              help="Empty: CARLA picks the colour."),
+        ] + EGO_FIELDS[2:]),
+        ("Spectator and vehicles", True, [
+            F(CARLA, "CenteredViewId", "Spectator follows", "str", "ego",
+              help="Vehicle id the CARLA spectator camera follows."),
+            F(CARLA, "InterestedIds", "Vehicles of interest", "list", ["ego"],
+              help="Comma-separated vehicle ids the bridge treats as egos."),
+            F(CARLA, "SpareVehiclePool", "Spare vehicle pool", "int", 0,
+              help="Python bridge: vehicles spawned up front; size it from the peak count."),
+        ]),
+    ],
+    "carmaker": [
+        ("Connection", False, [
+            F(CM, "CarMakerIP", "Address", "str", "127.0.0.1", help="Where CarMaker runs."),
+            F(CM, "CarMakerPort", "Port", "int", 7331,
+              help="CarMaker's port; its link to TrafficLayer uses the same one."),
+        ]),
+        ("Co-simulation", False, [
+            F(CM, "EnableEgoSimulink", "Ego from Simulink", "bool", False,
+              help="The ego state comes from Simulink instead of the IPG driver."),
+            F(CM, "SynchronizeTrafficSignal", "Synchronize traffic lights", "bool", False,
+              help="Drive CarMaker's traffic lights from the traffic simulator."),
+            F(CM, "TrafficSignalPort", "Signal port", "int", 2444,
+              help="Second socket for the signal states; must differ from the vehicle port."),
+            F(CM, "MaxVehiclesSent", "Max vehicles sent", "int", 100,
+              help="Cap on traffic vehicles sent each step; -1: no cap."),
+        ]),
+    ],
+    "xil": [
+        ("Rig", False, [
+            F(XIL, "Transport", "Transport", "enum", "inprocess", ("inprocess", "udp", "tcp"),
+              help="inprocess: FIXS's simulated dyno. udp: your own rig at the link's address."),
+            F(XIL, "AsServer", "TrafficLayer listens", "bool", False,
+              help="On: the rig connects to TrafficLayer. Off: TrafficLayer dials the rig."),
+        ]),
+    ],
+    "app": [],
+    "datalog": [
+        ("Log", False, [
+            F(LOG, "DataLogPath", "CSV file", "str", "",
+              help="Where the log is written, relative to the run."),
+            F(LOG, "DataLogWho", "Vehicles", "list", [],
+              help="Comma-separated vehicle ids to log."),
+            F(LOG, "DataLogFields", "Fields", "list", [],
+              help="Comma-separated message fields to log for each vehicle."),
+        ]),
+    ],
+}
+
+# The one on/off key of each kind that can be switched off: (section, key, default).
+TOGGLES = {
+    "carla": (CARLA, "EnableCosimulation", True),
+    "carmaker": (CM, "EnableCosimulation", False),
+    "xil": (XIL, "EnableXil", False),
+    "app": ("ApplicationSetup", "EnableApplicationLayer", False),
+    "datalog": (LOG, "EnableDataLog", False),
+}
+FIXED = {
+    "traffic": "Every scenario has one traffic simulator. Pick SUMO or VISSIM here, or drop "
+               "one from the palette.",
+    "hub": "TrafficLayer is the hub every component connects through, so a scenario always "
+           "has exactly one.",
+}
+SHARED_TOGGLE = {
+    "app": "One switch for every Application client: ApplicationSetup.EnableApplicationLayer.",
+    "xil": "One switch for every XIL client and CarMaker's link: XilSetup.EnableXil.",
+}
+PURPOSE = {
+    "traffic": "Moves the background traffic and the ego's route.",
+    "hub": "Relays vehicle, signal and detector data between the simulator and every client.",
+    "app": "Your controller (Python or Simulink), a client on its own port.",
+    "carla": "3D world: draws the traffic and can drive the ego with its physics.",
+    "carmaker": "IPG CarMaker vehicle dynamics, in the office or on a HIL rig.",
+    "xil": "A Simulink or dSPACE rig, or FIXS's simulated dyno, as a client.",
+    "datalog": "Writes chosen vehicles' fields to a CSV during the run.",
+    "view": "Camera windows: chase, bird's-eye, driver view.",
+}
+
+PALETTE = (  # palette kind, block kind, title, purpose
+    ("sumo", "traffic", "SUMO", "Traffic simulator"),
+    ("vissim", "traffic", "VISSIM", "Traffic simulator"),
+    ("app", "app", "Application", "Your controller"),
+    ("carla", "carla", "CARLA", "3D world, ego physics"),
+    ("carmaker", "carmaker", "CarMaker", "Vehicle dynamics"),
+    ("xil", "xil", "XIL", "Simulink / dSPACE rig"),
+    ("datalog", "datalog", "Data log", "Vehicle fields to CSV"),
+    ("view", "view", "View", "A camera window"),
 )
 
 
@@ -520,16 +632,21 @@ def render(text, old, new):
 # The graph
 # --------------------------------------------------------------------------- #
 class Block:
+    """`toggle` is the (section, key, default) that switches it on and off, None when it
+    has no switch; `fixed` says why a block that cannot be removed stays."""
+
     def __init__(self, id, kind, title, subtitle="", enabled=True, deletable=True):
         self.id, self.kind, self.title = id, kind, title
         self.subtitle, self.enabled, self.deletable = subtitle, enabled, deletable
+        self.toggle = TOGGLES.get(kind)
+        self.fixed = FIXED.get(kind, "")
 
     def __repr__(self):
         return f"Block({self.id})"
 
 
 class Wire:
-    """`side` wires are fixed links (TraCI, the CARLA server). A client wire is one
+    """`side` wires are fixed links (TraCI, data log, views). A client wire is one
     port's subscriptions: refs are (section, sub_key, index, pair) into the doc."""
 
     def __init__(self, id, a, b, side=False, label="", section=None, ip=None, port=None,
@@ -570,6 +687,12 @@ def client_groups(doc):
     return groups
 
 
+def is_local(host):
+    """True for an address that names this machine without a lookup."""
+    h = str(host or "").strip().lower()
+    return h in ("", "localhost", "::1", "0.0.0.0") or h.startswith("127.")
+
+
 def carla_on(doc):
     return "CarlaSetup" in doc and _flag(_sec(doc, "CarlaSetup").get("EnableCosimulation"), True)
 
@@ -597,15 +720,12 @@ def graph(doc):
     cm_port = _int(cm.get("CarMakerPort"))
     if "CarlaSetup" in doc:
         owns = str(ego.get("Dynamics") or "").lower() == "virenv"
-        blocks.append(Block("carla", "carla", "CARLA bridge",
-                            ("Python" if _flag(carla.get("EnablePythonBackend"), True) else "C++")
-                            + (" · owns the ego" if owns else ""), enabled=carla_on(doc)))
-        blocks.append(Block("carla_server", "carla_server", "CARLA server",
-                            str(carla.get("CarlaMapName") or "map from the app"),
-                            enabled=carla_on(doc), deletable=False))
-        wires.append(Wire("w:carla_server", "carla", "carla_server", side=True,
-                          label=f":{_int(carla.get('CarlaServerPort'), 2000)}",
-                          enabled=carla_on(doc)))
+        host = str(carla.get("CarlaServerIP") or "127.0.0.1")
+        where = str(carla.get("CarlaMapName") or "") if is_local(host) else f"on {host}"
+        what = "drives the ego" if owns else (
+            "Python bridge" if _flag(carla.get("EnablePythonBackend"), True) else "C++ bridge")
+        blocks.append(Block("carla", "carla", "CARLA", " · ".join(x for x in (where, what) if x),
+                            enabled=carla_on(doc)))
     if "CarMakerSetup" in doc:
         blocks.append(Block("carmaker", "carmaker", "CarMaker",
                             "Simulink ego" if _flag(cm.get("EnableEgoSimulink")) else "IPG driver",
@@ -643,14 +763,19 @@ def graph(doc):
                             str(dl.get("DataLogPath") or "no file"),
                             enabled=_flag(dl.get("EnableDataLog"))))
         wires.append(Wire("w:datalog", "carla" if "CarlaSetup" in doc else "hub", "datalog",
-                          side=True, label="log", enabled=_flag(dl.get("EnableDataLog"))))
+                          side=True, enabled=_flag(dl.get("EnableDataLog")) and (
+                              carla_on(doc) or "CarlaSetup" not in doc)))
     views = _sec(doc, "ViewSetup").get("Views")
     if isinstance(views, list):
+        vs = [v for v in views if isinstance(v, dict)]
+        on = [v for v in vs if _flag(v.get("Enable"), True)]
         blocks.append(Block("views", "view", "Views",
-                            ", ".join(str(v.get("Name") or v.get("Type") or "view")
-                                      for v in views if isinstance(v, dict)) or "none"))
-        wires.append(Wire("w:views", "carla" if "CarlaSetup" in doc else "traffic", "views",
-                          side=True, label="cameras"))
+                            ", ".join(str(v.get("Name") or v.get("Type") or "view") for v in on)
+                            or ("all switched off" if vs else "none"), enabled=bool(on)))
+        in_carla = [v for v in on if str(v.get("Simulator") or "carla").lower() == "carla"]
+        src = "carla" if "CarlaSetup" in doc and (in_carla or not on) else "traffic"
+        wires.append(Wire("w:views", src, "views", side=True,
+                          enabled=bool(on) and (src != "carla" or carla_on(doc))))
     return blocks, wires
 
 
@@ -675,7 +800,7 @@ def checks(doc):
         if not w.side and w.enabled:
             use(w.port, f"{names.get(w.b, w.b)} ({w.section})", w.id)
     if carla_on(doc):
-        use(_int(_sec(doc, "CarlaSetup").get("CarlaServerPort"), 2000), "CARLA server", "carla_server")
+        use(_int(_sec(doc, "CarlaSetup").get("CarlaServerPort"), 2000), "CARLA server", "carla")
     cm = _sec(doc, "CarMakerSetup")
     if carmaker_on(doc) and _flag(cm.get("SynchronizeTrafficSignal")):
         use(_int(cm.get("TrafficSignalPort"), 2444), "CarMaker signals", "carmaker")
@@ -688,7 +813,7 @@ def checks(doc):
     if carla_on(doc):
         port = _int(_sec(doc, "CarlaSetup").get("CarlaClientPort"), 4440)
         if any(w.b == "carla" for w in wires if not w.side):
-            out.append(("ok", f"CARLA bridge port {port} matches a subscription", "carla"))
+            out.append(("ok", f"CARLA's link port {port} matches a subscription", "carla"))
         else:
             out.append(("error", f"CarlaClientPort {port} has no subscription; TrafficLayer "
                                  f"refuses the bridge", "carla"))
@@ -727,13 +852,18 @@ def checks(doc):
             for i, sub in enumerate(subs if isinstance(subs, list) else []):
                 if isinstance(sub, dict) and (not sub.get("port") or not sub.get("ip")):
                     out.append(("error", f"{sec}.{sk}[{i}] has no ip or no port", "hub"))
+    for sec, key in (("ApplicationSetup", "EnableApplicationLayer"), ("XilSetup", "EnableXil")):
+        if key not in _sec(doc, sec):
+            out.append(("error", f"{sec}.{key} is not set; TrafficLayer refuses a scenario "
+                                 f"without it (true or false)", "hub"))
     if "XilSetup" in doc and not _flag(_sec(doc, "XilSetup").get("EnableXil")):
         if any(_sec(doc, "XilSetup").get(k) for k in SUB_KEYS):
-            out.append(("info", "XIL is disabled; its subscriptions are kept but unused", "hub"))
+            xil = next((b.id for b in blocks if b.kind == "xil"), "hub")
+            out.append(("info", "XIL is switched off; its subscriptions are kept but unused", xil))
     if "CarlaSetup" in doc and not carla_on(doc):
-        out.append(("info", "CARLA is disabled (EnableCosimulation: false)", "carla"))
+        out.append(("info", "CARLA is switched off (EnableCosimulation: false)", "carla"))
     if "CarMakerSetup" in doc and not carmaker_on(doc):
-        out.append(("info", "CarMaker is disabled (EnableCosimulation: false)", "carmaker"))
+        out.append(("info", "CarMaker is switched off (EnableCosimulation: false)", "carmaker"))
     order = {"error": 0, "warning": 1, "info": 2, "ok": 3}
     return sorted(out, key=lambda c: order[c[0]])
 
@@ -932,10 +1062,18 @@ class ScenarioModel:
         lst.append(sub)
         s["VehicleSubscription"] = lst
 
+    def _layer_flags(self):
+        """TrafficLayer refuses a scenario without both client-layer switches."""
+        for sec, key in (("ApplicationSetup", "EnableApplicationLayer"), ("XilSetup", "EnableXil")):
+            if not self.has(sec, key):
+                self.set(sec, key, False)
+
     def add_block(self, kind):
         """Add a component; clients get a wire to the hub on the next free port.
         Returns the id of what to select."""
         ip = "127.0.0.1"
+        if kind in ("app", "xil", "carla", "carmaker"):
+            self._layer_flags()
         if kind in ("sumo", "vissim"):
             self.set("SimulationSetup", "SelectedTrafficSimulator", kind.upper())
             return "traffic"
@@ -993,9 +1131,49 @@ class ScenarioModel:
             return "views"
         raise ModelError(f"unknown component {kind!r}")
 
+    def block(self, block_id):
+        return next((b for b in self.graph()[0] if b.id == block_id), None)
+
+    def is_on(self, block_id):
+        b = self.block(block_id)
+        return bool(b and b.enabled)
+
+    def set_enabled(self, block_id, on):
+        """Switch a block on or off through its one key; False if it has no switch."""
+        b = self.block(block_id)
+        if b is None or b.toggle is None:
+            return False
+        sec, key, _default = b.toggle
+        self.set(sec, key, bool(on))
+        return True
+
+    def delete_effects(self, item_id):
+        """What delete(item_id) takes out of the yaml, in words; [] if it cannot go."""
+        blocks, wires = self.graph()
+        w = next((x for x in wires if x.id == item_id), None)
+        if w is not None:
+            return [] if w.side else [self._refs_words(w)]
+        b = next((x for x in blocks if x.id == item_id), None)
+        if b is None or not b.deletable:
+            return []
+        out = [self._refs_words(x) for x in wires if not x.side and x.b == b.id and x.refs]
+        section = {"carla": "CarlaSetup", "carmaker": "CarMakerSetup",
+                   "datalog": "DataLogSetup", "view": "ViewSetup"}.get(b.kind)
+        if section:
+            n = len(_sec(self.doc, section))
+            out.insert(0, f"the whole {section} section ({n} key{'s' if n != 1 else ''})")
+        return out
+
+    def _refs_words(self, w):
+        kinds = {}
+        for _sec_, sk, _i, _j in w.refs:
+            kinds[sk] = kinds.get(sk, 0) + 1
+        what = ", ".join(f"{n} {SUB_NOUN[sk]}{'s' if n != 1 else ''}" for sk, n in kinds.items())
+        return f"{w.section}: {what or 'nothing'} on port {w.port}"
+
     def delete(self, item_id):
-        """Delete a block or a client wire. A wire's subscriptions go; CARLA, CarMaker and
-        XIL are switched off first and removed on a second delete."""
+        """Remove a block or a client wire from the yaml: a wire's subscriptions, and a
+        block's own section with every subscription on its link."""
         blocks, wires = self.graph()
         w = next((x for x in wires if x.id == item_id), None)
         if w is not None:
@@ -1009,20 +1187,10 @@ class ScenarioModel:
             return False
         for wire in [x for x in wires if not x.side and x.b == b.id]:
             self.delete(wire.id)
-        if b.kind == "carla":
-            if carla_on(self.doc):
-                self.set("CarlaSetup", "EnableCosimulation", False)
-            else:
-                self.doc.pop("CarlaSetup", None)
-        elif b.kind == "carmaker":
-            if carmaker_on(self.doc):
-                self.set("CarMakerSetup", "EnableCosimulation", False)
-            else:
-                self.doc.pop("CarMakerSetup", None)
-        elif b.kind == "datalog":
-            self.doc.pop("DataLogSetup", None)
-        elif b.kind == "view":
-            self.doc.pop("ViewSetup", None)
+        section = {"carla": "CarlaSetup", "carmaker": "CarMakerSetup",
+                   "datalog": "DataLogSetup", "view": "ViewSetup"}.get(b.kind)
+        if section:
+            self.doc.pop(section, None)
         return True
 
 
@@ -1034,33 +1202,47 @@ def layout_path(yaml_path):
     return os.path.join(os.path.expanduser("~"), ".fixs", "scenario_layouts", f"{key}.json")
 
 
+LAYOUT_VERSION = 2
+
+
 def load_layout(yaml_path):
     try:
         with open(layout_path(yaml_path), encoding="utf-8") as f:
-            return {k: tuple(v) for k, v in json.load(f).items()}
+            data = json.load(f)
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict) or data.get("_v") != LAYOUT_VERSION:
+        return {}
+    return {k: tuple(v) for k, v in data.items() if k != "_v"}
 
 
 def save_layout(yaml_path, positions):
     p = layout_path(yaml_path)
     os.makedirs(os.path.dirname(p), exist_ok=True)
+    data = {k: [round(x), round(y)] for k, (x, y) in positions.items()}
+    data["_v"] = LAYOUT_VERSION
     with open(p, "w", encoding="utf-8") as f:
-        json.dump({k: [round(x), round(y)] for k, (x, y) in positions.items()}, f)
+        json.dump(data, f)
 
 
-def auto_layout(blocks, wires):
-    """Default positions: traffic, hub, then clients in a column, side blocks beside."""
-    col = [b for b in blocks if b.id not in ("traffic", "hub", "carla_server")
-           and b.kind not in ("datalog", "view")]
-    top = 200 - 45 * (len(col) - 1)
-    pos = {"traffic": (20, 200), "hub": (240, 200)}
-    for n, b in enumerate(col):
-        pos[b.id] = (540, top + 90 * n)
-    side = [b for b in blocks if b.id == "carla_server"] + \
-           [b for b in blocks if b.kind in ("datalog", "view")]
-    y = pos.get("carla", (0, top))[1]
-    for b in side:
-        pos[b.id] = (790, y)
-        y += 90
+CLIENT_ORDER = {"app": 0, "xil": 1, "carmaker": 2, "carla": 3, "datalog": 4, "view": 5}
+
+
+def auto_layout(blocks, wires, bw=190, bh=62, gap_x=150, gap_y=28):
+    """Default positions: the traffic simulator above TrafficLayer, every client in one
+    column to its right, CARLA last so the data log and views it runs sit under it;
+    the ones it does not run go under TrafficLayer."""
+    src = {w.b: w.a for w in wires}
+    col = sorted((b for b in blocks if b.kind in CLIENT_ORDER
+                  and (b.kind not in ("datalog", "view") or src.get(b.id) == "carla")),
+                 key=lambda b: CLIENT_ORDER[b.kind])
+    under = [b for b in blocks if b.kind in ("datalog", "view") and b not in col]
+    pitch = bh + gap_y
+    pos = {b.id: (bw + gap_x, n * pitch) for n, b in enumerate(col)}
+    clients = [pos[b.id][1] for b in col if b.kind not in ("datalog", "view")]
+    hub_y = (min(clients) + max(clients)) / 2 if clients else pitch
+    pos["hub"] = (0, hub_y)
+    pos["traffic"] = (0, hub_y - bh - max(gap_y, 44))
+    for n, b in enumerate(under, 1):
+        pos[b.id] = (0, hub_y + n * pitch)
     return pos

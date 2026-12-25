@@ -124,13 +124,13 @@ def test_l2_graph():
     m = sm.ScenarioModel(L2)
     blocks, wires = m.graph()
     ids = {b.id for b in blocks}
-    assert {"traffic", "hub", "carla", "carla_server", "app:4430", "xil:4420"} <= ids
+    assert {"traffic", "hub", "carla", "app:4430", "xil:4420"} <= ids
     w = {x.id: x for x in wires}
     assert w["w:ApplicationSetup:127.0.0.1:4440"].b == "carla"
     app = w["w:ApplicationSetup:127.0.0.1:4430"]
     assert app.label == ":4430 · veh + sig" and len(app.refs) == 2
     assert not w["w:XilSetup:127.0.0.1:4420"].enabled
-    assert next(b for b in blocks if b.id == "carla").subtitle.endswith("owns the ego")
+    assert next(b for b in blocks if b.id == "carla").subtitle.endswith("drives the ego")
 
 
 def test_scalar_edit_changes_one_line_and_keeps_its_comment():
@@ -231,20 +231,116 @@ def test_carla_on_a_traffic_only_scenario():
     assert not [c for c in m.checks() if c[0] == "error" and "CarlaClientPort" in c[1]]
 
 
-def test_delete_switches_off_then_removes():
+def test_carla_is_one_block():
+    """Server and bridge are one CARLA: no second block, no server wire, one switch."""
     m = sm.ScenarioModel(L2)
-    m.delete("carla")
-    assert m.get("CarlaSetup", "EnableCosimulation") is False
+    blocks, wires = m.graph()
+    assert [b.id for b in blocks if b.kind.startswith("carla")] == ["carla"]
+    assert not [w for w in wires if "carla_server" in (w.a, w.b, w.id)]
+    carla = m.block("carla")
+    assert carla.toggle == ("CarlaSetup", "EnableCosimulation", True) and carla.deletable
+    assert any(c[2] == "carla" and "CARLA server" in c[1] for c in m.checks())
+
+
+def test_every_block_that_can_be_off_has_one_switch():
+    text = L2 + "CarMakerSetup:\n  EnableCosimulation: true\n  CarMakerPort: 7331\n" \
+                "DataLogSetup:\n  EnableDataLog: true\n"
+    m = sm.ScenarioModel(text)
+    toggles = {b.kind: b.toggle for b in m.graph()[0]}
+    assert toggles["carla"][:2] == ("CarlaSetup", "EnableCosimulation")
+    assert toggles["carmaker"][:2] == ("CarMakerSetup", "EnableCosimulation")
+    assert toggles["xil"][:2] == ("XilSetup", "EnableXil")
+    assert toggles["app"][:2] == ("ApplicationSetup", "EnableApplicationLayer")
+    assert toggles["datalog"][:2] == ("DataLogSetup", "EnableDataLog")
+    assert toggles["hub"] is None and toggles["traffic"] is None
+    fixed = {b.id: b.fixed for b in m.graph()[0] if not b.deletable}
+    assert set(fixed) == {"traffic", "hub"} and all(fixed.values())
+
+
+@pytest.mark.parametrize("bid,key", [("carla", ("CarlaSetup", "EnableCosimulation")),
+                                     ("xil:4420", ("XilSetup", "EnableXil")),
+                                     ("app:4430", ("ApplicationSetup", "EnableApplicationLayer"))])
+def test_switch_changes_one_line_and_switching_back_is_byte_identical(bid, key):
+    m = sm.ScenarioModel(L2)
+    was = m.is_on(bid)
+    assert m.set_enabled(bid, not was)
+    assert m.is_on(bid) is (not was) and m.get(*key) is (not was)
+    assert len(m.changed_lines()) == 1
+    m.set_enabled(bid, was)
+    assert not m.dirty and m.rendered() == L2
+    assert not m.set_enabled("hub", False) and not m.set_enabled("traffic", False)
+
+
+def test_switched_off_carla_dims_its_link_and_its_data_log():
+    m = sm.ScenarioModel(L2 + "DataLogSetup:\n  EnableDataLog: true\n")
+    m.set_enabled("carla", False)
+    w = {x.id: x for x in m.graph()[1]}
+    assert not w["w:ApplicationSetup:127.0.0.1:4440"].enabled and not w["w:datalog"].enabled
+    assert not m.block("carla").enabled
+
+
+def test_delete_removes_in_one_step_and_says_what():
+    m = sm.ScenarioModel(L2)
+    eff = m.delete_effects("carla")
+    assert eff[0].startswith("the whole CarlaSetup section")
+    assert eff[1:] == ["ApplicationSetup: 1 vehicle subscription on port 4440"]
+    assert m.delete("carla")
+    doc = yaml.safe_load(m.rendered())
+    assert "CarlaSetup" not in doc
     assert m.wire("w:ApplicationSetup:127.0.0.1:4440") is None
-    m.delete("carla")
-    assert "CarlaSetup" not in yaml.safe_load(m.rendered())
+    assert doc["ApplicationSetup"]["EnableApplicationLayer"] is True
+    assert m.delete_effects("hub") == [] and m.delete_effects("w:traffic") == []
     assert not m.delete("hub") and not m.delete("traffic")
+
+
+def test_delete_keeps_the_required_layer_switches():
+    m = sm.ScenarioModel(L2)
+    m.delete("xil:4420")
+    m.delete("app:4430")
+    doc = yaml.safe_load(m.rendered())
+    assert doc["XilSetup"]["EnableXil"] is False
+    assert doc["ApplicationSetup"]["EnableApplicationLayer"] is True
+    assert not [c for c in m.checks() if "TrafficLayer refuses" in c[1]]
+
+
+def test_missing_layer_switch_is_an_error_and_adding_a_client_sets_it():
+    m = sm.ScenarioModel("SimulationSetup:\n  SelectedTrafficSimulator: SUMO\n")
+    assert sum("TrafficLayer refuses" in c[1] for c in m.checks() if c[0] == "error") == 2
+    m.add_block("app")
+    assert not [c for c in m.checks() if "TrafficLayer refuses" in c[1]]
+    assert m.get("XilSetup", "EnableXil") is False
+
+
+def test_remote_carla_server_says_so():
+    m = sm.ScenarioModel(L2.replace("  CarlaServerPort: 2000", "  CarlaServerIP: 10.1.2.3\n  CarlaServerPort: 2000"))
+    assert "on 10.1.2.3" in m.block("carla").subtitle
+    assert sm.is_local("127.0.0.1") and sm.is_local("localhost") and not sm.is_local("10.1.2.3")
+
+
+def test_auto_layout_has_no_overlaps_and_hangs_extras_under_their_source():
+    text = L2 + "DataLogSetup:\n  EnableDataLog: true\nViewSetup:\n  Views:\n" \
+                "  - {Name: chase, Type: chase, Target: ego}\n"
+    m = sm.ScenarioModel(text)
+    blocks, wires = m.graph()
+    bw, bh = 190, 60
+    pos = sm.auto_layout(blocks, wires, bw, bh)
+    assert set(pos) == {b.id for b in blocks}
+    boxes = list(pos.items())
+    for i, (a, (ax, ay)) in enumerate(boxes):
+        for b, (bx, by) in boxes[i + 1:]:
+            assert abs(ax - bx) >= bw or abs(ay - by) >= bh, (a, b)
+    assert pos["traffic"][0] == pos["hub"][0] and pos["traffic"][1] < pos["hub"][1]
+    assert pos["datalog"][0] == pos["carla"][0] and pos["datalog"][1] > pos["carla"][1]
+    m.delete("carla")
+    blocks, wires = m.graph()
+    pos = sm.auto_layout(blocks, wires, bw, bh)
+    assert pos["views"][0] == pos["hub"][0] and pos["views"][1] > pos["hub"][1]
 
 
 def test_checks():
     m = sm.ScenarioModel(L2)
     assert not [c for c in m.checks() if c[0] == "error"]
-    assert any(c[0] == "info" and "XIL is disabled" in c[1] for c in m.checks())
+    assert any(c[0] == "info" and "XIL is switched off" in c[1] for c in m.checks())
     m.set("SimulationSetup", "TrafficSimulatorPort", 4430)
     assert any(c[0] == "error" and c[1].startswith("Port 4430 is used by") for c in m.checks())
     m.revert()
@@ -311,3 +407,6 @@ def test_layout_lives_outside_the_repo(tmp_path, monkeypatch):
     sm.save_layout(r"C:\x\config.yaml", {"hub": (10.4, 20.6)})
     assert sm.load_layout(r"C:\x\config.yaml") == {"hub": (10, 21)}
     assert sm.layout_path(r"C:\x\config.yaml").startswith(str(tmp_path))
+    with open(sm.layout_path(r"C:\x\config.yaml"), "w", encoding="utf-8") as f:
+        f.write('{"hub": [1, 2], "carla_server": [3, 4]}')     # an older layout: ignored
+    assert sm.load_layout(r"C:\x\config.yaml") == {}
