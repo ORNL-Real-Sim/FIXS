@@ -25,13 +25,14 @@ from . import prefer_system_icu
 
 prefer_system_icu()                     # before the first PySide6 import - see there
 
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import (QColor,  # noqa: E402
                            QDesktopServices, QFont, QFontDatabase,
                            QPalette, QPixmap, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QApplication,  # noqa: E402
                                QButtonGroup, QCheckBox, QComboBox, QDialog,
-                               QFileDialog, QFormLayout, QGridLayout, QGroupBox,
+                               QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
+                               QScrollArea, QSizePolicy,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QPlainTextEdit, QPushButton,
@@ -225,6 +226,60 @@ class LogView(QWidget):
 # --------------------------------------------------------------------------- #
 # Run tab
 # --------------------------------------------------------------------------- #
+class Card(QFrame):
+    """A rounded panel with a caption, used for the car and track on the Run tab."""
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self.setObjectName("card")
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setStyleSheet("QFrame#card { border: 1px solid palette(mid); border-radius: 8px; }")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(14, 10, 14, 12)
+        self.body.setSpacing(6)
+        self.body.addWidget(style.caption(title.upper()))
+
+
+class Picture(QLabel):
+    """A picture that keeps its aspect and redraws crisply at the screen's pixel ratio."""
+
+    def __init__(self, w, h, parent=None):
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumSize(w, h)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setWordWrap(True)
+        self.setStyleSheet("background: palette(base); border-radius: 6px;")
+        self._image = None
+
+    def set_image(self, img):
+        """A QImage/QPixmap, or None to clear."""
+        self._image = img
+        self.setText("")
+        self._draw()
+
+    def set_message(self, text):
+        self._image = None
+        self.setPixmap(QPixmap())
+        self.setText(style.note(text, self))
+
+    def _draw(self):
+        if self._image is None:
+            self.setPixmap(QPixmap())
+            return
+        pm = self._image if isinstance(self._image, QPixmap) else QPixmap.fromImage(self._image)
+        dpr = self.devicePixelRatioF()
+        pm = pm.scaled(self.size() * dpr, Qt.AspectRatioMode.KeepAspectRatio,
+                       Qt.TransformationMode.SmoothTransformation)
+        pm.setDevicePixelRatio(dpr)
+        self.setPixmap(pm)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self._image is not None:
+            self._draw()
+
+
 class RunTab(QWidget):
     configChanged = Signal(str)          # the scenario yaml the form points at
 
@@ -246,27 +301,62 @@ class RunTab(QWidget):
 
     # ------------------------------------------------------------------ layout
     def _build(self):
-        # Saved setups
+        # Which setup: a combo up top; the full list is an optional side panel.
+        self.setup_box = style.wide_combo(QComboBox(), 28)
+        self.setup_box.currentIndexChanged.connect(self._on_setup_box)
+        new_btn = QPushButton("New setup")
+        new_btn.setToolTip("Start a new setup from an application; it is saved under a new name when it runs")
+        new_btn.clicked.connect(lambda: self.setup_list.setCurrentRow(0))
+        self.list_btn = QPushButton("All setups")
+        self.list_btn.setCheckable(True)
+        self.list_btn.setToolTip("Show every saved setup in a list beside the form")
+        self.list_btn.toggled.connect(self._show_list)
+        self.run_btn = QPushButton("▶  Run")
+        self.run_btn.setDefault(True)
+        self.run_btn.setMinimumWidth(120)
+        f = self.run_btn.font()
+        f.setWeight(QFont.Weight.DemiBold)
+        self.run_btn.setFont(f)
+        self.run_btn.setStyleSheet(
+            f"QPushButton {{ background: {style.accent(self).name()}; color: white; border-radius: 6px;"
+            " padding: 6px 18px; } QPushButton:disabled { background: palette(mid); }")
+        self.run_btn.clicked.connect(self.start)
+        self.stop_btn = QPushButton("■  Stop", enabled=False)
+        self.stop_btn.setMinimumWidth(110)
+        self.stop_btn.clicked.connect(self.stop)
+        self.status = QLabel("Ready.")
+        top = QHBoxLayout()
+        top.addWidget(style.caption("SETUP"))
+        top.addWidget(self.setup_box, 3)
+        top.addWidget(new_btn)
+        top.addWidget(self.list_btn)
+        top.addSpacing(18)
+        top.addWidget(self.status, 2)
+        top.addWidget(self.run_btn)
+        top.addWidget(self.stop_btn)
+        self.setup_note = style.help_label("")
+
         self.setup_list = QListWidget()
         self.setup_list.currentItemChanged.connect(self._on_setup_picked)
         refresh = QPushButton("Refresh")
-        refresh.clicked.connect(self.reload)
-        self.setup_list.setMinimumWidth(240)
-        left = QGroupBox("Saved setups")
-        ll = QVBoxLayout(left)
-        ll.addWidget(self.setup_list)
+        refresh.clicked.connect(lambda: self.reload(select=self._current_setup()))
+        self.list_panel = QWidget()
+        ll = QVBoxLayout(self.list_panel)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(style.caption("SAVED SETUPS"))
+        ll.addWidget(self.setup_list, 1)
         ll.addWidget(refresh)
+        self.list_panel.setMinimumWidth(220)
+        self.list_panel.setVisible(False)
 
         # What to run
-        self.setup_label = QLabel()
-        self.app_box = QComboBox()
+        self.app_box = style.wide_combo(QComboBox())
         self.app_box.currentIndexChanged.connect(self._on_app_changed)
-        self.map_box = QComboBox(editable=True)
+        self.map_box = style.wide_combo(QComboBox(editable=True), 16)
         self.map_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.map_box.currentTextChanged.connect(self._on_map_changed)
-        self.map_info = QLabel()
-        self.map_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.config_box = QComboBox()
+        self.map_info = style.help_label("")
+        self.config_box = style.wide_combo(QComboBox())
         self.config_box.activated.connect(self._on_config_activated)
         self.config_box.currentIndexChanged.connect(self._changed)
         self.sumo_gui = QCheckBox("Show the SUMO window")
@@ -284,139 +374,147 @@ class RunTab(QWidget):
         self.engine_box.currentIndexChanged.connect(self._changed)
         self.app_args.textChanged.connect(self._changed)
 
+        # Car card
+        self.car_card = Card("Car")
+        self.car_thumb = Picture(260, 130)
+        self.car_text = QLabel(wordWrap=True)
+        self.car_btn = QPushButton("Change car…")
+        self.car_btn.clicked.connect(self._pick_car)
+        self.car_card.body.addWidget(self.car_thumb)
+        self.car_card.body.addWidget(self.car_text)
+        self.car_card.body.addStretch(1)
+        self.car_card.body.addWidget(self.car_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # Track card
+        self.track_card = Card("Track")
+        self.track_thumb = Picture(300, 130)
+        self.track_card.body.addWidget(self.track_thumb)
+        self.track_card.body.addWidget(self.map_box)
+        self.track_card.body.addWidget(self.map_info)
+        self._build_track_extras()
+        self.track_card.body.addStretch(1)
+
+        cards = QHBoxLayout()
+        cards.setSpacing(12)
+        cards.addWidget(self.car_card, 1)
+        cards.addWidget(self.track_card, 1)
+
+        # Rows under the cards
+        self.driver_text = QLabel(wordWrap=True)
+        self.sims_text = QLabel(wordWrap=True)
+        self.carla_text = QLabel(wordWrap=True)
+        sims_btn = QPushButton("Scenario tab ›")
+        sims_btn.setToolTip("See and edit how the simulators are connected")
+        sims_btn.clicked.connect(lambda: self.win.tabs.setCurrentWidget(self.win.scenario_tab))
+        machine_btn = QPushButton("Machine tab ›")
+        machine_btn.setToolTip("Change which CARLA this computer uses")
+        machine_btn.clicked.connect(lambda: self.win.tabs.setCurrentWidget(self.win.machine_tab))
+        self.rows = QGridLayout()
+        self.rows.setHorizontalSpacing(14)
+        self.rows.setVerticalSpacing(8)
+        self.rows.setColumnStretch(1, 1)
+        self._nrows = 0
+        self._row("APPLICATION", self.app_box)
+        self._row("SCENARIO", self.config_box)
+        self._row("DRIVER", self.driver_text)
+        self._row("SIMULATORS", self.sims_text, sims_btn)
+        self._row("CARLA", self.carla_text, machine_btn)
+
+        # Advanced: options, engine, arguments, the command
         opts = QGridLayout()
         opts.addWidget(self.sumo_gui, 0, 0)
         opts.addWidget(self.sumo_only, 0, 1)
         opts.addWidget(self.fast, 1, 0)
         opts.addWidget(self.log_file, 1, 1)
-
-        mapcol = QVBoxLayout()
-        mapcol.setSpacing(2)
-        mapcol.addWidget(self.map_box)
-        mapcol.addWidget(self.map_info)
-
-        # The loadout: one row per thing a run is made of, with a picture where there is one.
-        self.loadout = QGridLayout()
-        self.loadout.setHorizontalSpacing(12)
-        self.loadout.setVerticalSpacing(8)
-        self.loadout.setColumnStretch(2, 1)
-        self._rows = 0
-        self.car_thumb = self._thumb()
-        self.car_text = QLabel()
-        self.car_text.setWordWrap(True)
-        self.car_btn = QPushButton("Change car…")
-        self.car_btn.clicked.connect(self._pick_car)
-        self.track_thumb = self._thumb()
-        self.driver_text = QLabel()
-        self.driver_text.setWordWrap(True)
-        self.sims_text = QLabel()
-        self.sims_text.setWordWrap(True)
-        sims_btn = QPushButton("Scenario tab ›")
-        sims_btn.clicked.connect(lambda: self.win.tabs.setCurrentWidget(self.win.scenario_tab))
-        self._row("SETUP", None, self.setup_label)
-        self._row("APPLICATION", None, self.app_box)
-        self._row("SCENARIO", None, self.config_box)
-        self._row("CAR", self.car_thumb, self.car_text, self.car_btn)
-        self._row("TRACK", self.track_thumb, mapcol)
-        self._row("DRIVER", None, self.driver_text)
-        self._row("SIMULATORS", None, self.sims_text, sims_btn)
-
-        adv = QFormLayout()
-        adv.addRow("Bridge engine:", self.engine_box)
-        adv.addRow("App arguments:", self.app_args)
-        adv.addRow("Options:", opts)
-        # Shown or hidden, never disabled: a checkable QGroupBox would disable what it holds.
-        self.advanced = QWidget()
-        al = QVBoxLayout(self.advanced)
-        al.setContentsMargins(0, 0, 0, 0)
-        toggle = QPushButton("Advanced ▸")
-        toggle.setCheckable(True)
-        toggle.setFlat(True)
-        toggle.setStyleSheet("text-align: left;")
-        adv_body = QWidget()
-        adv_body.setLayout(adv)
-        adv_body.setVisible(False)
-        toggle.toggled.connect(lambda on: (adv_body.setVisible(on),
-                                           toggle.setText("Advanced ▾" if on else "Advanced ▸")))
-        al.addWidget(toggle)
-        al.addWidget(adv_body)
-
-        self.command = QLineEdit(readOnly=True)
+        self.command = QPlainTextEdit(readOnly=True)
         self.command.setFont(_mono())
+        self.command.setFixedHeight(self.command.fontMetrics().lineSpacing() * 3 + 14)
         copy = QPushButton("Copy")
-        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.command.text()))
-        cmdrow = QHBoxLayout()
-        cmdrow.addWidget(self.command, 1)
-        cmdrow.addWidget(copy)
-
-        self.run_btn = QPushButton("Run")
-        self.run_btn.setDefault(True)
-        self.run_btn.setMinimumWidth(110)
-        self.run_btn.clicked.connect(self.start)
-        self.stop_btn = QPushButton("Stop", enabled=False)
-        self.stop_btn.setMinimumWidth(110)
-        self.stop_btn.clicked.connect(self.stop)
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.command.toPlainText()))
         logs = QPushButton("Open RealSim_tmp")
         logs.clicked.connect(lambda: _open_path(
             os.path.join(core.engine_cwd(self.win.engine), "RealSim_tmp")))
-        self.status = QLabel("Ready.")
-        btns = QHBoxLayout()
-        btns.addWidget(self.run_btn)
-        btns.addWidget(self.stop_btn)
-        btns.addWidget(self.status, 1)
-        btns.addWidget(logs)
+        cmdbtns = QVBoxLayout()
+        cmdbtns.addWidget(copy)
+        cmdbtns.addWidget(logs)
+        cmdbtns.addStretch(1)
+        cmdrow = QHBoxLayout()
+        cmdrow.addWidget(self.command, 1)
+        cmdrow.addLayout(cmdbtns)
+        adv = QFormLayout()
+        adv.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        adv.addRow("Options:", opts)
+        adv.addRow("Bridge engine:", self.engine_box)
+        adv.addRow("App arguments:", self.app_args)
+        adv.addRow("Command:", cmdrow)
+        # Shown or hidden, never disabled: a checkable QGroupBox would disable what it holds.
+        self.adv_toggle = QPushButton("▸  Options and command")
+        self.adv_toggle.setCheckable(True)
+        self.adv_toggle.setFlat(True)
+        self.adv_toggle.setStyleSheet("text-align: left; padding: 4px 0;")
+        self.adv_body = QWidget()
+        self.adv_body.setLayout(adv)
+        self.adv_body.setVisible(False)
+        self.adv_toggle.toggled.connect(self._show_advanced)
 
-        right = QGroupBox("What to run")
-        rl = QVBoxLayout(right)
-        rl.addLayout(self.loadout)
-        rl.addWidget(self.advanced)
-        rl.addWidget(QLabel("Command:"))
-        rl.addLayout(cmdrow)
-        rl.addLayout(btns)
+        form = QWidget()
+        fl = QVBoxLayout(form)
+        fl.setContentsMargins(0, 0, 6, 0)
+        fl.addWidget(self.setup_note)
+        fl.addLayout(cards)
+        fl.addSpacing(4)
+        fl.addLayout(self.rows)
+        fl.addWidget(self.adv_toggle)
+        fl.addWidget(self.adv_body)
+        fl.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(form)
 
-        top = QSplitter(Qt.Orientation.Horizontal)
-        top.addWidget(left)
-        top.addWidget(right)
-        top.setStretchFactor(0, 1)
-        top.setStretchFactor(1, 3)
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.addWidget(self.list_panel)
+        body.addWidget(scroll)
+        body.setStretchFactor(0, 0)
+        body.setStretchFactor(1, 1)
+        body.setChildrenCollapsible(False)
 
         self.log = LogView()
-        split = QSplitter(Qt.Orientation.Vertical)
-        split.addWidget(top)
-        split.addWidget(self.log)
-        split.setStretchFactor(0, 0)
-        split.setStretchFactor(1, 1)
+        self.split = QSplitter(Qt.Orientation.Vertical)
+        self.split.addWidget(body)
+        self.split.addWidget(self.log)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 1)
         lay = QVBoxLayout(self)
-        lay.addWidget(split)
+        lay.addLayout(top)
+        lay.addWidget(self.split, 1)
+        self.list_btn.setChecked(bool(core.ui_pref("setups_panel", False)))
 
-    def _thumb(self):
-        lab = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
-        lab.setFixedSize(150, 76)
-        lab.setStyleSheet("background: palette(base); border-radius: 6px;")
-        return lab
+    def _build_track_extras(self):
+        """Route row and map buttons under the track picture (filled in by the map PR)."""
 
-    def _row(self, title, thumb, body, button=None):
-        """One loadout row: caption, optional picture, the row's content, optional action."""
-        r = self._rows
-        cap = QLabel(f"<small><b>{title}</b></small>")
-        cap.setStyleSheet("color: palette(mid); letter-spacing: 1px;")
-        self.loadout.addWidget(cap, r, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        if thumb is not None:
-            self.loadout.addWidget(thumb, r, 1)
-        span = 1 if thumb is not None else 2
-        col = 1 if thumb is None else 2
-        if isinstance(body, QWidget):
-            self.loadout.addWidget(body, r, col, 1, span)
-        else:
-            self.loadout.addLayout(body, r, col, 1, span)
+    def _row(self, title, body, button=None):
+        """One row under the cards: caption, content, optional action."""
+        r = self._nrows
+        self.rows.addWidget(style.caption(title), r, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.rows.addWidget(body, r, 1)
         if button is not None:
-            self.loadout.addWidget(button, r, 3, Qt.AlignmentFlag.AlignTop)
-        self._rows += 1
+            self.rows.addWidget(button, r, 2, Qt.AlignmentFlag.AlignTop)
+        self._nrows += 1
+
+    def _show_list(self, on):
+        self.list_panel.setVisible(on)
+        core.set_ui_pref("setups_panel", bool(on))
+
+    def _show_advanced(self, on):
+        self.adv_body.setVisible(on)
+        self.adv_toggle.setText(("▾" if on else "▸") + "  Options and command")
 
     # ------------------------------------------------------------------ data
     def reload(self, select=None):
-        """Re-read setups, apps and maps from the engine (three --list queries)."""
-        self.status.setText("Loading setups, applications and maps ...")
+        """Re-read setups, apps, maps and cars from the engine (--list queries)."""
+        self.status.setText("Loading setups, applications and maps …")
         engine = self.win.engine
         q = self.win.backend
 
@@ -428,6 +526,11 @@ class RunTab(QWidget):
             return (q.list_setups(engine=engine), q.list_apps(engine=engine),
                     q.list_maps(engine=engine), vehicles)
         self.win.run_async(fetch, lambda res: self._loaded(res, select))
+
+    def _current_setup(self):
+        it = self.setup_list.currentItem()
+        name = it.data(Qt.ItemDataRole.UserRole) if it else None
+        return None if name == NEW_RUN else name
 
     def _loaded(self, res, select):
         if isinstance(res, Exception):
@@ -444,19 +547,26 @@ class RunTab(QWidget):
         self.app_box.clear()
         self.app_box.addItem("(no application)", "")
         for a in self.apps:
-            self.app_box.addItem(f"{a['title']}  [{a['id']}]", a["id"])
+            self.app_box.addItem(a["title"], a["id"])
+            self.app_box.setItemData(self.app_box.count() - 1, f"{a['title']}\nid: {a['id']}",
+                                     Qt.ItemDataRole.ToolTipRole)
         self.setup_list.clear()
-        item = QListWidgetItem("+ New run")
+        self.setup_box.clear()
+        item = QListWidgetItem("+ New setup")
         item.setData(Qt.ItemDataRole.UserRole, NEW_RUN)
         self.setup_list.addItem(item)
+        self.setup_box.addItem("New setup (not saved yet)", NEW_RUN)
         want = select or self.last
         chosen = item
         for name, s in self.setups.items():
-            label = name + ("   (last run)" if name == self.last else "")
+            label = name + ("   - last run" if name == self.last else "")
             it = QListWidgetItem(label)
             it.setData(Qt.ItemDataRole.UserRole, name)
             it.setToolTip(s.get("summary") or "")
             self.setup_list.addItem(it)
+            self.setup_box.addItem(label, name)
+            self.setup_box.setItemData(self.setup_box.count() - 1, s.get("summary") or "",
+                                       Qt.ItemDataRole.ToolTipRole)
             if name == want:
                 chosen = it
         self.setup_list.setCurrentItem(chosen)
@@ -464,6 +574,15 @@ class RunTab(QWidget):
         self._on_setup_picked(chosen)
         if not self.runner.running:
             self.status.setText("Ready.")
+
+    def _on_setup_box(self, i):
+        if self._loading or i < 0:
+            return
+        name = self.setup_box.itemData(i)
+        for j in range(self.setup_list.count()):
+            if self.setup_list.item(j).data(Qt.ItemDataRole.UserRole) == name:
+                self.setup_list.setCurrentRow(j)
+                return
 
     def _app(self, app_id=None):
         app_id = self.app_box.currentData() if app_id is None else app_id
@@ -494,19 +613,18 @@ class RunTab(QWidget):
     def _fill_configs(self, app, keep=None, default_first=True):
         self.config_box.blockSignals(True)
         self.config_box.clear()
-        self.config_box.addItem("(automatic - generated for the map)", None)
+        self.config_box.addItem("Automatic - generated for the map", None)
         for c in (app or {}).get("configs") or []:
             self.sources[c["staged"]] = c["source"]
             self.config_box.addItem(c["title"], c["staged"])
             self.config_box.setItemData(self.config_box.count() - 1,
-                                        f"{c['source']}\nstaged at {c['staged']}",
+                                        f"{c['title']}\n{c['source']}\nstaged at {c['staged']}",
                                         Qt.ItemDataRole.ToolTipRole)
         if keep and self.config_box.findData(keep) < 0:
             self.config_box.addItem(os.path.basename(keep), keep)
-        self.config_box.addItem("Other yaml file...", BROWSE)
+        self.config_box.addItem("Other yaml file…", BROWSE)
         # A saved setup keeps its yaml; a new run starts on the app's first declared
-        # scenario - the one its manifest lists first, usually marked "(default)" -
-        # and only falls back to a generated one for an app that declares none.
+        # scenario and only falls back to a generated one for an app that declares none.
         if keep:
             index = self.config_box.findData(keep)
         else:
@@ -519,9 +637,13 @@ class RunTab(QWidget):
             return
         name = item.data(Qt.ItemDataRole.UserRole)
         self._loading = True
+        i = self.setup_box.findData(name)
+        if i >= 0:
+            self.setup_box.setCurrentIndex(i)
         if name == NEW_RUN:
             self.baseline = None
-            self.setup_label.setText("new - it is saved under a new name when it runs")
+            self.setup_note.setText("A new setup: pick an application and scenario below. "
+                                    "It is saved under a new name when it runs.")
             app = self.apps[0] if self.apps else None
             self._set_combo(self.app_box, app["id"] if app else "")
             self._fill_maps(app)
@@ -530,11 +652,8 @@ class RunTab(QWidget):
             self.sumo_gui.setChecked(True)
         else:
             s = self.setups[name]
-            self.baseline = {"name": name, "app": s.get("app") or "",
-                             "map": s.get("map") or "", "config": s.get("config"),
-                             "sumo_gui": bool(s.get("sumo_gui", True)),
-                             "ego": s.get("ego"), "ego_color": s.get("ego_color")}
-            self.setup_label.setText(f"{name}  -  changes you run are saved into it")
+            self.baseline = self._baseline(name, s)
+            self.setup_note.setText("Changes you run are saved into this setup.")
             if not self._set_combo(self.app_box, self.baseline["app"]):
                 self.app_box.setCurrentIndex(0)
             app = self._app()
@@ -550,6 +669,12 @@ class RunTab(QWidget):
         self._on_map_changed(self.map_box.currentText())
         self._sync_app_args()
         self._changed()
+
+    def _baseline(self, name, s):
+        return {"name": name, "app": s.get("app") or "",
+                "map": s.get("map") or "", "config": s.get("config"),
+                "sumo_gui": bool(s.get("sumo_gui", True)),
+                "ego": s.get("ego"), "ego_color": s.get("ego_color")}
 
     def _on_app_changed(self):
         if self._loading:
@@ -572,15 +697,17 @@ class RunTab(QWidget):
     def _on_map_changed(self, text):
         m = next((m for m in self.maps if m["name"] == text.strip()), None)
         if not text.strip():
-            info = "type a map name, or pick one"
+            info = "Type a map name, or pick one."
         elif m is None:
-            info = "not on this machine - the run looks it up in the map library"
+            info = "Not on this machine yet - the run looks it up in the map library."
         else:
             bits = [w for w, on in (("cooked into this CARLA", m.get("cooked")),
-                                    ("bundle downloaded", m.get("cached")),
+                                    ("downloaded", m.get("cached")),
                                     ("in the map library", m.get("library"))) if on]
-            info = (m.get("title") + " - " if m.get("title") else "") + ", ".join(bits)
-        self.map_info.setText(f"<small>{info}</small>")
+            title = m.get("title") or ""
+            said = ", ".join(bits)
+            info = (f"<b>{title}</b><br>" if title else "") + style.note(said[:1].upper() + said[1:], self)
+        self.map_info.setText(info)
         self._changed()
 
     def _on_config_activated(self, index):
@@ -617,6 +744,7 @@ class RunTab(QWidget):
                      app_args=(self.app_args.text() if self.app_args.isEnabled()
                                and self.app_args.text().strip() else None),
                      log=self.log_file.isChecked())
+        extra.update(self._extra_request())
         b = self.baseline
         ego, color = (self.car["ego"], self.car["ego_color"]) if self.scen.get("ego_blueprint") \
             else (None, None)
@@ -636,15 +764,23 @@ class RunTab(QWidget):
             ego_color=color if color and color != b.get("ego_color") else None,
             **extra)
 
+    def _extra_request(self):
+        """More RunRequest fields from the track card (the map PR adds the route)."""
+        return {}
+
     def _changed(self, *_):
         if self._loading:
             return
         self._refresh_loadout()
         req = self.request()
-        self.command.setText(core.format_command(
+        self.command.setPlainText(core.format_command(
             [os.path.basename(self.runner.python), self.win.engine, *req.args()]))
-        self.command.setCursorPosition(0)
         self.configChanged.emit(self._config() or "")
+
+    def refresh(self):
+        """Re-read the scenario yaml and the machine facts (after another tab changed them)."""
+        if not self._loading and self.setups is not None:
+            self._changed()
 
     # ------------------------------------------------------------------ loadout
     def _scenario_path(self):
@@ -668,30 +804,45 @@ class RunTab(QWidget):
                     "ego_color": saved.get("ego_color") if saved else b.get("ego_color")}
         own = self.scen.get("ego_blueprint")
         if not cfg:
-            car = "The scenario is generated for the map on the first run."
+            self.car_text.setText(style.note("The scenario is generated for the map on the first run.", self))
+            self.car_thumb.set_message("")
         elif self.scen.get("error"):
-            car = f"Could not read the scenario: {self.scen['error']}"
+            self.car_text.setText(f"Could not read the scenario: {self.scen['error']}")
+            self.car_thumb.set_message("")
         elif not own:
-            car = "This scenario has no CARLA ego car."
+            self.car_text.setText(style.note("This scenario has no CARLA ego car "
+                                             "(SUMO only, or the ego comes from another simulator).", self))
+            self.car_thumb.set_message("no CARLA car")
         else:
             v = self._vehicle(self.car["ego"] or own)
             paint = self.car["ego_color"] or self.scen.get("ego_color")
-            swatch = (f"&nbsp;<span style='background:rgb({paint});'>&nbsp;&nbsp;&nbsp;&nbsp;</span>"
+            swatch = (f"<span style='background:rgb({paint});'>&nbsp;&nbsp;&nbsp;&nbsp;</span>&nbsp;"
                       if carview.parse_rgb(paint) else "")
-            mark = "" if self.car["ego"] in (None, own) else "  <small>(instead of the scenario's own)</small>"
-            car = (f"<b>{v.get('title') or v['id']}</b>{mark}<br><small>{carview.subtitle(v)}"
-                   f" &nbsp;·&nbsp; paint{swatch} {paint or 'default'}</small>")
-            pm = carview.thumbnail(v, carview.parse_rgb(paint), QSize(150, 76))
-            self.car_thumb.setPixmap(pm if pm is not None else QPixmap())
-            if pm is None:
-                self.car_thumb.setText("no preview")
-        if not own:
-            self.car_thumb.setPixmap(QPixmap())
-            self.car_thumb.setText("")
-        self.car_text.setText(car)
+            mark = ("" if self.car["ego"] in (None, own)
+                    else "<br>" + style.note("chosen here, instead of the scenario's own", self))
+            self.car_text.setText(
+                f"<b>{v.get('title') or v['id']}</b>{mark}<br>{carview.subtitle(v)}<br>"
+                f"Paint: {swatch}{paint or 'default'}")
+            img = carview.preview_image(v, carview.parse_rgb(paint)) if v else None
+            if img is not None:
+                self.car_thumb.set_image(img)
+            else:
+                self.car_thumb.set_message("stock CARLA car - no preview" if v.get("stock")
+                                           else "no preview yet")
         self.car_btn.setEnabled(bool(own) and not self.runner.running)
-        self.driver_text.setText(self.scen.get("driver") or "")
-        self.sims_text.setText(self.scen.get("summary") or "")
+        self._refresh_track(cfg)
+        self.driver_text.setText(self.scen.get("driver") or style.note("-", self))
+        self.sims_text.setText(self.scen.get("summary") or style.note("-", self))
+        self.carla_text.setText(self.win.carla_summary())
+
+    def _map_info(self):
+        name = self.map_box.currentText().strip()
+        return next((m for m in self.maps if m["name"] == name), None)
+
+    def _refresh_track(self, cfg):
+        """The track picture (the map PR draws the roads and the route here)."""
+        m = self._map_info()
+        self.track_thumb.set_message((m or {}).get("place") or "")
 
     def _pick_car(self):
         own = self.scen.get("ego_blueprint")
@@ -723,6 +874,8 @@ class RunTab(QWidget):
             return
         self.log.note(f"=== {time.strftime('%H:%M:%S')}  {core.format_command(argv)}")
         self._set_running(True)
+        total = sum(self.split.sizes())
+        self.split.setSizes([int(total * 0.45), int(total * 0.55)])
 
     def stop(self):
         r = self.runner
@@ -737,7 +890,7 @@ class RunTab(QWidget):
         if r.request_stop():
             self.log.note("[gui] stop requested - the run is shutting its stack down.")
             self.stop_btn.setEnabled(False)
-            self.stop_btn.setText("Stopping...")
+            self.stop_btn.setText("Stopping…")
 
     def _on_line(self, text):
         self.log.add(text)
@@ -752,15 +905,18 @@ class RunTab(QWidget):
         # A run saves its setup (a new one under a new name), so the list moved.
         self.reload(select=None)
 
+    def _run_widgets(self):
+        return [self.run_btn, self.setup_list, self.setup_box, self.app_box, self.map_box,
+                self.config_box, self.engine_box, self.app_args, self.sumo_gui,
+                self.sumo_only, self.fast, self.log_file, self.car_btn]
+
     def _set_running(self, on):
-        for w in (self.run_btn, self.setup_list, self.app_box, self.map_box,
-                  self.config_box, self.engine_box, self.app_args, self.sumo_gui,
-                  self.sumo_only, self.fast, self.log_file, self.car_btn):
+        for w in self._run_widgets():
             w.setEnabled(not on)
         if not on:
             self._sync_app_args()
         self.stop_btn.setEnabled(on)
-        self.stop_btn.setText("Stop")
+        self.stop_btn.setText("■  Stop")
         self.win.set_busy(on)
         if on:
             self._tick.start()
@@ -784,7 +940,7 @@ class RunTab(QWidget):
             self.status.setText(f"Still stopping after {int(waited)} s - "
                                 f"Force stop ends it now.")
         else:
-            self.status.setText(f"Stopping ...  {int(waited)} s")
+            self.status.setText(f"Stopping …  {int(waited)} s")
 
 
 # --------------------------------------------------------------------------- #
@@ -841,6 +997,10 @@ class ScenarioTab(QWidget):
 # --------------------------------------------------------------------------- #
 # Machine tab
 # --------------------------------------------------------------------------- #
+MODE_TEXT = {"source": "Source build", "packaged": "Packaged release",
+             "client": "No CARLA on this machine"}
+
+
 class MachineTab(QWidget):
     def __init__(self, win):
         super().__init__()
@@ -850,55 +1010,82 @@ class MachineTab(QWidget):
         self.pipe.line.connect(lambda t: self.log.add(t))
         self.pipe.exited.connect(self._task_done)
         self.task_name = None
+        self.saved = {}                  # what carla.json says, from the last fingerprint
+        self._filling = False
         self._build()
 
     def _build(self):
         # What is installed
         self.info = QFormLayout()
+        self.info.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         info_box = QGroupBox("This machine")
         info_box.setLayout(self.info)
 
         # Doctor
         self.doctor_btn = QPushButton("Run checks")
         self.doctor_btn.clicked.connect(self.run_doctor)
-        self.verdict = QLabel()
+        self.verdict = QLabel(wordWrap=True)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Check", "Status", "Detail"])
-        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.setHeaderLabels(["Check", "Status"])
+        hdr = self.tree.header()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.detail = QLabel(wordWrap=True)
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.detail.setMinimumHeight(self.detail.fontMetrics().lineSpacing() * 3)
+        self.tree.currentItemChanged.connect(self._show_detail)
         drow = QHBoxLayout()
         drow.addWidget(self.doctor_btn)
         drow.addWidget(self.verdict, 1)
         doc_box = QGroupBox("Doctor - can this machine run a co-sim?")
         dl = QVBoxLayout(doc_box)
         dl.addLayout(drow)
-        dl.addWidget(self.tree)
+        dl.addWidget(self.tree, 1)
+        dl.addWidget(style.caption("DETAIL"))
+        dl.addWidget(self.detail)
 
         # CARLA setup
         self.mode_group = QButtonGroup(self)
         modes = QHBoxLayout()
-        for i, (mode, text) in enumerate((("source", "Source build"),
-                                          ("packaged", "Packaged release"),
-                                          ("client", "No CARLA on this machine"))):
-            rb = QRadioButton(text)
+        for i, mode in enumerate(("source", "packaged", "client")):
+            rb = QRadioButton(MODE_TEXT[mode])
             rb.setProperty("mode", mode)
             self.mode_group.addButton(rb, i)
             modes.addWidget(rb)
         modes.addStretch(1)
         self.mode_group.buttonToggled.connect(self._mode_toggled)
+        self.mode_help = style.help_label("")
+        mode_col = QVBoxLayout()
+        mode_col.setSpacing(2)
+        mode_col.addLayout(modes)
+        mode_col.addWidget(self.mode_help)
         self.carla_root = QLineEdit()
         self.ue4_root = QLineEdit()
         self.env_python = QLineEdit()
         self.env_python.setPlaceholderText("default: the FIXS conda env, if it exists")
+        for e in (self.carla_root, self.ue4_root, self.env_python):
+            e.textEdited.connect(self._edited)
         setup_form = QFormLayout()
-        setup_form.addRow("CARLA:", modes)
-        setup_form.addRow("CARLA folder:", self._with_browse(self.carla_root, dir_=True))
-        setup_form.addRow("Unreal Engine root:", self._with_browse(self.ue4_root, dir_=True))
+        setup_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        setup_form.addRow("CARLA:", mode_col)
+        self.carla_row = self._with_browse(self.carla_root, dir_=True)
+        self.ue4_row = self._with_browse(self.ue4_root, dir_=True)
+        setup_form.addRow("CARLA folder:", self.carla_row)
+        setup_form.addRow("Unreal Engine root:", self.ue4_row)
         setup_form.addRow("Python env:", self._with_browse(self.env_python, dir_=False))
+        self.setup_state = QLabel(wordWrap=True)
         self.setup_btn = QPushButton("Save CARLA setup")
         self.setup_btn.clicked.connect(self.save_setup)
-        setup_form.addRow("", self.setup_btn)
-        setup_box = QGroupBox("CARLA setup (~/.fixs/carla.json)")
+        self.revert_btn = QPushButton("Revert")
+        self.revert_btn.setToolTip("Back to what this machine uses now")
+        self.revert_btn.clicked.connect(lambda: self._fill_from(self.saved))
+        srow = QHBoxLayout()
+        srow.addWidget(self.setup_state, 1)
+        srow.addWidget(self.revert_btn)
+        srow.addWidget(self.setup_btn)
+        setup_form.addRow(srow)
+        setup_box = QGroupBox("CARLA on this machine")
         setup_box.setLayout(setup_form)
 
         # Maintenance
@@ -919,15 +1106,33 @@ class MachineTab(QWidget):
         maint_box.setLayout(maint)
 
         self.log = LogView(max_lines=5000)
+        self.extra = QVBoxLayout()               # more boxes (the map library) go here
 
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.addWidget(info_box)
-        ll.addWidget(setup_box)
-        ll.addWidget(maint_box)
-        ll.addWidget(QLabel("Output:"))
-        ll.addWidget(self.log, 1)
+        forms = QWidget()
+        fl = QVBoxLayout(forms)
+        fl.setContentsMargins(0, 0, 6, 0)
+        fl.addWidget(info_box)
+        fl.addWidget(setup_box)
+        fl.addLayout(self.extra)
+        fl.addWidget(maint_box)
+        fl.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(forms)
+        out = QWidget()
+        ol = QVBoxLayout(out)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.addWidget(style.caption("OUTPUT OF THE LAST TASK"))
+        ol.addWidget(self.log, 1)
+        left = QSplitter(Qt.Orientation.Vertical)
+        left.addWidget(scroll)
+        left.addWidget(out)
+        left.setStretchFactor(0, 4)
+        left.setStretchFactor(1, 1)
+        left.setChildrenCollapsible(False)
+        out.setMinimumHeight(110)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(left)
         split.addWidget(doc_box)
@@ -937,7 +1142,7 @@ class MachineTab(QWidget):
         lay.addWidget(split)
 
     def _with_browse(self, edit, dir_):
-        btn = QPushButton("Browse...")
+        btn = QPushButton("Browse…")
 
         def pick():
             if dir_:
@@ -946,6 +1151,7 @@ class MachineTab(QWidget):
                 path, _ = QFileDialog.getOpenFileName(self, "Select python", edit.text())
             if path:
                 edit.setText(os.path.normpath(path))
+                self._edited()
         btn.clicked.connect(pick)
         row = QWidget()
         h = QHBoxLayout(row)
@@ -954,20 +1160,82 @@ class MachineTab(QWidget):
         h.addWidget(btn)
         return row
 
-    def _mode_toggled(self, *_):
-        mode = self._mode()
-        self.carla_root.setEnabled(mode in ("source", "packaged"))
-        self.ue4_root.setEnabled(mode == "source")
-
+    # ------------------------------------------------------------------ CARLA setup
     def _mode(self):
         b = self.mode_group.checkedButton()
         return b.property("mode") if b else None
+
+    def _mode_toggled(self, button, on):
+        if not on:
+            return
+        mode = self._mode()
+        if not self._filling:
+            # Each mode keeps its own folder, so switching back and forth loses neither.
+            known = core.carla_folders().get(mode, {})
+            if mode == self.saved.get("mode"):
+                known = {"carla_root": self.saved.get("carla_root"), "ue4_root": self.saved.get("ue4_root")}
+            self.carla_root.setText(os.path.normpath(known["carla_root"]) if known.get("carla_root") else "")
+            if mode == "source":
+                self.ue4_root.setText(os.path.normpath(known["ue4_root"]) if known.get("ue4_root")
+                                      else self.ue4_root.text())
+        self.carla_row.setEnabled(mode in ("source", "packaged"))
+        self.ue4_row.setEnabled(mode == "source")
+        self.carla_root.setPlaceholderText(
+            "the CARLA checkout (has Unreal/CarlaUE4/CarlaUE4.uproject)" if mode == "source" else
+            "the unzipped release (has CarlaUE4.exe)" if mode == "packaged" else "")
+        self.mode_help.setText({
+            "source": "CARLA built from source and run in the Unreal editor. Needed to cook new maps and cars.",
+            "packaged": "A CARLA release downloaded from carla.org. Runs maps and cars someone else cooked.",
+            "client": "This computer runs traffic and apps only; CARLA runs on another machine (the peer)."
+        }.get(mode, ""))
+        self._edited()
+
+    def _pending(self):
+        """Whether the form differs from what carla.json says."""
+        mode = self._mode()
+        if not self.saved or mode != self.saved.get("mode"):
+            return mode is not None
+        norm = lambda p: os.path.normcase(os.path.normpath(p)) if p else ""
+        if mode in ("source", "packaged") and norm(self.carla_root.text().strip()) != norm(self.saved.get("carla_root")):
+            return True
+        if mode == "source" and norm(self.ue4_root.text().strip()) != norm(self.saved.get("ue4_root")):
+            return True
+        return bool(self.env_python.text().strip()) and \
+            norm(self.env_python.text().strip()) != norm(self.saved.get("python"))
+
+    def _edited(self, *_):
+        if self._filling:
+            return
+        if self._pending():
+            self.setup_state.setText(style.span("Not saved: the rest of the window still uses "
+                                                + self.win.carla_summary(plain=True)
+                                                + ". Save to switch.", style.warn_color(self)))
+            self.setup_btn.setEnabled(not self.runner.running)
+            self.revert_btn.setEnabled(True)
+        else:
+            self.setup_state.setText(style.note("In use: " + self.win.carla_summary(plain=True), self))
+            self.setup_btn.setEnabled(False)
+            self.revert_btn.setEnabled(False)
+
+    def _fill_from(self, saved):
+        self._filling = True
+        for b in self.mode_group.buttons():
+            if b.property("mode") == saved.get("mode"):
+                b.setChecked(True)
+        self.carla_root.setText(os.path.normpath(saved["carla_root"]) if saved.get("carla_root") else "")
+        self.ue4_root.setText(os.path.normpath(saved["ue4_root"]) if saved.get("ue4_root") else "")
+        self.env_python.setText(saved.get("python") or "")
+        self._filling = False
+        b = self.mode_group.checkedButton()
+        if b is not None:
+            self._mode_toggled(b, True)
+        self._edited()
 
     def show_fingerprint(self, fp):
         while self.info.rowCount():
             self.info.removeRow(0)
         if isinstance(fp, Exception):
-            self.info.addRow("Error:", QLabel(str(fp)))
+            self.info.addRow("Error:", QLabel(str(fp), wordWrap=True))
             return
         missing = [m for m, ok in (fp.get("modules") or {}).items() if not ok]
         rows = [("FIXS", f"{fp.get('fixs')}  ({fp.get('fixs_root')})"),
@@ -976,29 +1244,24 @@ class MachineTab(QWidget):
                 ("Modules", "all present" if not missing
                  else "MISSING: " + ", ".join(missing)),
                 ("SUMO", fp.get("sumo") or "not on PATH"),
-                ("CARLA", f"{fp.get('carla_mode') or 'not configured'}"
-                          + (f"  @ {fp['carla_root']}" if fp.get("carla_root") else "")),
+                ("CARLA", self.win.carla_summary(plain=True)),
                 ("CARLA endpoint", f"{fp.get('carla_host')}:{fp.get('carla_port')}")]
         for k, v in rows:
             lab = QLabel(str(v))
             lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             lab.setWordWrap(True)
             self.info.addRow(k + ":", lab)
-        # Pre-fill the setup form from what is configured.
-        for b in self.mode_group.buttons():
-            if b.property("mode") == fp.get("carla_mode"):
-                b.setChecked(True)
-        if fp.get("carla_root") and not self.carla_root.text():
-            self.carla_root.setText(os.path.normpath(fp["carla_root"]))
-        if fp.get("ue4_root") and not self.ue4_root.text():
-            self.ue4_root.setText(os.path.normpath(fp["ue4_root"]))
-        if fp.get("python") and not self.env_python.text():
-            self.env_python.setText(fp["python"])
-        self._mode_toggled()
+        edited = bool(self.saved) and self._pending()       # unsaved edits, against the old setup
+        self.saved = {"mode": fp.get("carla_mode"), "carla_root": fp.get("carla_root"),
+                      "ue4_root": fp.get("ue4_root"), "python": fp.get("python")}
+        core.remember_carla_folders(fp.get("carla_mode"), fp.get("carla_root"), fp.get("ue4_root"))
+        if not edited or self.task_name in ("setup", "update-python"):
+            self._fill_from(self.saved)
+        self._edited()
 
     def run_doctor(self):
         self.doctor_btn.setEnabled(False)
-        self.verdict.setText("Checking ...")
+        self.verdict.setText("Checking …")
         self.tree.clear()
         engine = self.win.engine
         self.win.run_async(lambda: self.win.backend.doctor(engine=engine),
@@ -1007,28 +1270,39 @@ class MachineTab(QWidget):
     def _doctor_done(self, rep):
         self.doctor_btn.setEnabled(True)
         if isinstance(rep, Exception):
-            self.verdict.setText("The checks could not run - see Output.")
+            self.verdict.setText("The checks could not run - see the output.")
             self.log.note(f"[gui] doctor failed: {rep}")
             return
-        dark = _dark(self)
-        colors = {"OK": "#8bd17c" if dark else "#2e7d32",
-                  "WARN": "#ffb74d" if dark else "#a15c00",
-                  "FAIL": "#ff6b6b" if dark else "#c62828"}
+        colors = {"OK": style.ok_color(self), "WARN": style.warn_color(self), "FAIL": style.bad_color(self)}
         sections = {}
+        first_problem = None
         for row in rep.get("rows", []):
             sec = sections.get(row["section"])
             if sec is None:
                 sec = sections[row["section"]] = QTreeWidgetItem([row["section"]])
+                f = sec.font(0)
+                f.setWeight(QFont.Weight.DemiBold)
+                sec.setFont(0, f)
                 self.tree.addTopLevelItem(sec)
                 sec.setExpanded(True)
-            it = QTreeWidgetItem([row["label"], row["status"], row["detail"]])
-            it.setForeground(1, QColor(colors.get(row["status"], "#888888")))
-            it.setToolTip(2, row["detail"])
+            it = QTreeWidgetItem([row["label"], row["status"]])
+            it.setForeground(1, colors.get(row["status"], style.muted(self)))
+            it.setData(0, Qt.ItemDataRole.UserRole, row["detail"])
+            it.setToolTip(0, row["detail"])
+            it.setToolTip(1, row["detail"])
             sec.addChild(it)
+            if row["status"] != "OK" and first_problem is None:
+                first_problem = it
+        self.tree.setCurrentItem(first_problem or self.tree.topLevelItem(0))
         worst = rep.get("worst")
         self.verdict.setText({"OK": "Usable.", "WARN": "Usable, with warnings.",
                               "FAIL": "Problems found."}.get(worst, str(worst))
-                             + f"   ({rep.get('host')}, role: {rep.get('role')})")
+                             + "   " + style.note(f"({rep.get('host')}, role: {rep.get('role')})", self))
+
+    def _show_detail(self, it, _prev=None):
+        detail = it.data(0, Qt.ItemDataRole.UserRole) if it else None
+        self.detail.setText(f"<b>{it.text(0)}</b> - {detail}" if detail else
+                            style.note("Click a check to see its detail.", self))
 
     def save_setup(self):
         mode = self._mode()
@@ -1053,9 +1327,8 @@ class MachineTab(QWidget):
     def _task(self, name, args):
         if self.runner.running:
             return
-        if self.win.busy and name == "cleanup":
-            QMessageBox.information(self, "FIXS", "A run is in progress; Clean up "
-                                    "would end it. Stop the run first.")
+        if self.win.busy and name in ("cleanup", "setup"):
+            QMessageBox.information(self, "FIXS", "A run is in progress. Stop the run first.")
             return
         self.task_name = name
         argv = self.runner.start(args, self.pipe.line.emit, self.pipe.exited.emit,
@@ -1066,25 +1339,36 @@ class MachineTab(QWidget):
 
     def _task_done(self, rc):
         self.log.note(f"=== {self.task_name} {'done' if rc == 0 else f'failed (exit {rc})'}")
-        for b in (self.setup_btn, self.cleanup_btn, self.python_btn):
+        for b in (self.cleanup_btn, self.python_btn):
             b.setEnabled(True)
         if self.task_name in ("setup", "update-python"):
+            if rc != 0:
+                self.task_name = None            # keep the form as typed, to fix and retry
+                QMessageBox.warning(self, "FIXS", "The CARLA setup was not saved - the output "
+                                    "below says why. The window keeps using the previous setup.")
             self.win.refresh_fingerprint()
+        else:
+            self.task_name = None
+        self._edited()
 
 
 # --------------------------------------------------------------------------- #
 # Window
 # --------------------------------------------------------------------------- #
 class MainWindow(QMainWindow):
+    machineChanged = Signal()            # carla.json changed: what is installed may differ
+
     def __init__(self, engine=None, backend=None):
         super().__init__()
         self.engine = engine or core.ENGINE
         self.backend = backend or core
         self.busy = False
+        self.fp = {}
         self._async = _Async()
         self.setWindowTitle("FIXS")
 
-        self.header = QLabel("Reading this machine's setup ...")
+        self.header = QLabel("Reading this machine's setup …")
+        self.header.setWordWrap(True)
         self.header.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.tabs = QTabWidget()
         self.run_tab = RunTab(self)
@@ -1094,6 +1378,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.scenario_tab, "Scenario")
         self.tabs.addTab(self.machine_tab, "Machine")
         self.run_tab.configChanged.connect(self.scenario_tab.show_path)
+        self.machineChanged.connect(lambda: self.run_tab.reload(select=self.run_tab._current_setup()))
+        # Coming back to the Run tab re-reads what the other tabs may have changed.
+        self.tabs.currentChanged.connect(
+            lambda i: self.run_tab.refresh() if self.tabs.widget(i) is self.run_tab else None)
 
         central = QWidget()
         lay = QVBoxLayout(central)
@@ -1111,22 +1399,43 @@ class MainWindow(QMainWindow):
     def set_busy(self, on):
         self.busy = on
 
+    def carla_summary(self, plain=False):
+        """Which CARLA this machine uses, in words, for the Run and Machine tabs."""
+        fp = self.fp or {}
+        mode = fp.get("carla_mode")
+        if not mode:
+            return "not configured yet - set it up in the Machine tab"
+        text = MODE_TEXT.get(mode, mode)
+        if mode == "client":
+            where = f"another computer runs CARLA ({fp.get('carla_host')}:{fp.get('carla_port')})"
+            return f"{text}: {where}"
+        root = os.path.normpath(fp["carla_root"]) if fp.get("carla_root") else ""
+        if plain:
+            return f"{text} at {root}" if root else text
+        return f"{text}<br>{style.note(root, self)}" if root else text
+
     def refresh_fingerprint(self):
         engine = self.engine
         self.run_async(lambda: self.backend.version(engine=engine), self._fingerprint)
 
     def _fingerprint(self, fp):
+        before = {k: self.fp.get(k) for k in ("carla_mode", "carla_root", "ue4_root", "python")}
+        self.fp = {} if isinstance(fp, Exception) else dict(fp)
         self.machine_tab.show_fingerprint(fp)
+        self.machine_tab.task_name = None
         if isinstance(fp, Exception):
             self.header.setText(f"<b>FIXS</b> - could not read this machine's setup: {fp}")
             return
         missing = [m for m, ok in (fp.get("modules") or {}).items() if not ok]
-        warn = (f"  <span style='color:#c62828'>missing: {', '.join(missing)}</span>"
+        warn = ("  ·  " + style.span(f"missing python modules: {', '.join(missing)}", style.bad_color(self))
                 if missing else "")
         self.header.setText(
-            f"<b>FIXS {fp.get('fixs')}</b> &nbsp;&middot;&nbsp; {fp.get('host')} "
-            f"&nbsp;&middot;&nbsp; CARLA: {fp.get('carla_mode') or 'not configured'}"
-            f" &nbsp;&middot;&nbsp; python: {fp.get('python')}{warn}")
+            f"<b>FIXS {fp.get('fixs')}</b> &nbsp;·&nbsp; {fp.get('host')} &nbsp;·&nbsp; "
+            f"CARLA: {self.carla_summary(plain=True)}{warn}")
+        after = {k: self.fp.get(k) for k in before}
+        if any(before.values()) and after != before:
+            self.machineChanged.emit()
+        self.run_tab.refresh()
 
     def closeEvent(self, event):
         r = self.run_tab.runner

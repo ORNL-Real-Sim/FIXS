@@ -13,3 +13,10 @@ _spec = importlib.util.spec_from_file_location(
 _shared = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_shared)
 _no_windows = _shared._no_windows
+
+
+@__import__("pytest").fixture(autouse=True)
+def _window_state_in_tmp(tmp_path, monkeypatch):
+    """The FIXS window remembers panels, cars and folders in ~/.fixs/gui_state.json;
+    a test that opens it must never write the user's copy."""
+    monkeypatch.setenv("FIXS_GUI_STATE", str(tmp_path / "gui_state.json"))
