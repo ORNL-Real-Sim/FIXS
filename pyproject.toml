@@ -34,6 +34,8 @@ dependencies = [
     # Pinned to the SUMO version FIXS builds against (dependencies.yaml).
     "traci==1.22.0",
     "sumolib==1.22.0",
+    # The FIXS window (--gui).
+    "PySide6-Essentials",
 ]
 # Not here, on purpose: carla. ensure_carla installs it after the env exists,
 # because a source-build CARLA needs its own wheel rather than the PyPI one.

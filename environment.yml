@@ -21,6 +21,8 @@ dependencies:
   # No vs2015_runtime / vc14_runtime: win-64 only, and python pulls them in on Windows.
   - pip
   - pip:
+    # The FIXS window (--gui). Essentials is the Widgets subset; conda-forge's pyside6 pulls all of qt6-main.
+    - PySide6-Essentials
     # Carla/VirEnv/CarlaViews.py camera windows and recordings, CarlaHud.py.
     - opencv-python
     - pillow
