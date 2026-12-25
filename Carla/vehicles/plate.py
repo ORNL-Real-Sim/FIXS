@@ -56,11 +56,26 @@ def object_name(names, prefix=None, before=None):
     return None
 
 
-def has_plate_part(bp_id):
-    """Whether this machine installed `bp_id` with a plate part: True, False, or None (no receipt)."""
+def configured_carla_root():
+    """carla_root of ~/.fixs/carla.json, or None."""
+    import json
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".fixs", "carla.json"), encoding="utf-8") as fh:
+            return json.load(fh).get("carla_root")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def has_plate_part(bp_id, carla_root=None):
+    """Whether this machine installed `bp_id` with a plate part: True, False, or None (no receipt).
+
+    The receipt of `carla_root` (default: the CARLA in carla.json) decides when there is one."""
     recs = [r for r in catalog.vehicle_receipts(bp_id) if r.get("registered")]
     if not recs:
         return None
+    own = catalog.read_receipt(bp_id, carla_root or configured_carla_root())         if (carla_root or configured_carla_root()) else None
+    if own is not None and own.get("registered"):
+        return bool(own.get("plate_part"))
     return any(r.get("plate_part") for r in recs)
 
 

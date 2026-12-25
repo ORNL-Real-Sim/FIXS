@@ -249,11 +249,13 @@ def test_apply_warns_and_skips_without_a_plate_part(monkeypatch):
 def test_receipts_say_whether_the_plate_part_is_there(monkeypatch):
     recs = []
     monkeypatch.setattr(catalog, "vehicle_receipts", lambda bp: recs)
+    monkeypatch.setattr(plate, "configured_carla_root", lambda: None)
     assert plate.has_plate_part(EV6) is None
-    recs.append({"registered": True})                     # installed before plate parts existed
+    recs.append({"registered": True, "carla_root": "C:/old"})     # installed before plate parts
     assert plate.has_plate_part(EV6) is False
-    recs.append({"registered": True, "plate_part": True})
+    recs.append({"registered": True, "plate_part": True, "carla_root": "C:/new"})
     assert plate.has_plate_part(EV6) is True
+    assert plate.has_plate_part(EV6, "C:/old") is False           # the CARLA in use decides
 
 
 def test_plate_texture_follows_the_picker():
