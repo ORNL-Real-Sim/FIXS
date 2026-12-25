@@ -59,8 +59,10 @@ paint. **Change car…** opens the car picker:
   marks as placeholders are tagged *estimate*.
 
 The pick is remembered per scenario (`~/.fixs/gui_state.json`) and reaches the run
-as `--ego` / `--ego-color`. The engine writes them into the run's copy of the yaml
-(`CarlaSetup.EgoBlueprint` / `EgoColor`); the scenario file itself is not edited.
+as `--ego` / `--ego-color` / `--ego-plate` + `--ego-plate-style`. The engine writes them
+into the run's copy of the yaml (`CarlaSetup.EgoBlueprint` / `EgoColor` / `EgoPlate`);
+the scenario file itself is not edited. The plate shows in CARLA on a car built with a
+plate part (see Carla/README.md); an older build keeps its own.
 
 **Pictures.** `Carla/vehicles/preview.py` renders the bundle's source model on this
 machine, once, into `~/.fixs/vehicles/<id>/preview/`. A render is stored as the car
@@ -93,6 +95,7 @@ These are ordinary `run_cosim` flags. Scripts can use them too.
 |---|---|
 | `--list apps\|maps\|setups\|vehicles` | the declared apps (with the staged path of each scenario yaml), the maps on this machine merged with the map library, the saved run setups, the ego cars (library and stock) with their data sets |
 | `--ego BLUEPRINT`, `--ego-color R,G,B` | the ego car and paint for this run, instead of the scenario's; saved with the setup like the other flags |
+| `--ego-plate TEXT`, `--ego-plate-style own\|generic\|IL\|TN\|CA\|VA\|GA\|AZ` | the ego's licence plate (`CarlaSetup.EgoPlate`); either alone keeps the other half of the saved plate, `--ego-plate ""` clears it; saved with the setup |
 | `--json` | with `--list`, `--doctor`, `--version`: one JSON document on stdout; anything else printed on the way goes to stderr |
 | `--stop-file PATH` | stops the run as Ctrl+C would, as soon as `PATH` exists (env `FIXS_STOP_FILE`) |
 | `--setup --carla-mode packaged\|source\|client` | CARLA setup with no prompts: `--carla-root`, `--ue4-root`, `--env-python` |

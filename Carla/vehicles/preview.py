@@ -697,6 +697,23 @@ def custom_plate(tex, text):
     return out
 
 
+def plate_texture(plate, own=None):
+    """The plate image (H, W, 3 uint8) for choice `plate` (see plate_spec), lettered on `own` (the
+    car's plate image, an array or a file) when it keeps the car's design; None when it asks for
+    no change. Without `own`, new letters go on the plain style."""
+    text, style = plate_spec(plate)
+    if style:
+        return styled_plate(style, text)
+    if not text:
+        return None
+    if own is None:
+        return styled_plate("generic", text)
+    if not isinstance(own, np.ndarray):
+        from PIL import Image
+        own = np.asarray(Image.open(own).convert("RGB"))
+    return custom_plate(own, text)
+
+
 _PLATES = {}
 
 
@@ -712,11 +729,9 @@ def plate_image(d, plate=None):
     if key not in _PLATES:
         if len(_PLATES) > 24:
             _PLATES.clear()
-        if style:
-            _PLATES[key] = styled_plate(style, text)
-        else:
-            tex = np.asarray(Image.open(p).convert("RGB"))
-            _PLATES[key] = custom_plate(tex, text) if text else tex
+        tex = None if style else np.asarray(Image.open(p).convert("RGB"))
+        img = plate_texture(plate, tex)
+        _PLATES[key] = tex if img is None else img
     return _PLATES[key]
 
 

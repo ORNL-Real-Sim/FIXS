@@ -6,6 +6,7 @@ package root:
 
     fixs_vehicle_cook.json                              what it holds (COOK_INFO)
     manifests/<id>/vehicle.yaml                         the bridge reads physics from here
+    manifests/<id>/plate/<image>.png                    the car's plate, for new letters on it
     CarlaUE4/Content/FIXS/Vehicles/<Asset>/...          each vehicle's cooked assets
     CarlaUE4/Content/FIXS/Vehicles/_Shared/...
     CarlaUE4/Content/Carla/Blueprints/Vehicles/VehicleFactory.uasset/.uexp
@@ -69,6 +70,9 @@ def allowed_member(name):
         return False
     if n == COOK_INFO or (n.startswith("manifests/") and n.endswith("/vehicle.yaml")):
         return True
+    parts = n.split("/")
+    if len(parts) == 4 and parts[0] == "manifests" and parts[2] == "plate" and n.lower().endswith(".png"):
+        return True
     if n.startswith(VEHICLES_PREFIX):
         return True
     return any(n == FACTORY_PREFIX[:-1] + ext for ext in FACTORY_EXTS)
@@ -112,6 +116,26 @@ def collect(out_dir, asset_dirs):
     return files
 
 
+def plate_mesh_rel(asset_dir):
+    """Archive name of a vehicle's plate part, SM_<asset>_Plate.uasset."""
+    return "{}/SM_{}_Plate.uasset".format(game_to_rel(asset_dir), asset_dir.rstrip("/").rsplit("/", 1)[1])
+
+
+def plate_files(manifests):
+    """{archive name: file} of each manifest's plate image (materials.plate.texture), if it has one."""
+    from . import manifest as vm
+    out = {}
+    for bp_id, mpath in manifests.items():
+        try:
+            tex = ((vm.load(mpath)["materials"].get("plate") or {}).get("texture") or "")
+        except (vm.ManifestError, OSError):
+            continue
+        f = os.path.join(os.path.dirname(mpath), tex)
+        if tex and os.path.isfile(f):
+            out["manifests/{}/plate/{}".format(bp_id, os.path.basename(tex))] = f
+    return out
+
+
 def write_archive(path, files, info, manifests):
     """Pack `files` ({name: path}), COOK_INFO and each id's vehicle.yaml into a .tar.gz."""
     tmp = path + ".tmp"
@@ -147,12 +171,14 @@ def cook(carla_root, editor_cmd, uproject, receipts, out_path, work, carla_versi
     if rc != 0:
         raise CookError("the cook exited {}; see {}".format(rc, log_path))
     files = collect(out_dir, asset_dirs)
+    manifests = {r["id"]: r["manifest"] for r in receipts if r.get("manifest")}
+    files.update(plate_files(manifests))
     info = {"schema": COOK_SCHEMA, "carla": carla_version, "platform": os_tag(),
             "ids": sorted(r["id"] for r in receipts),
             "asset_dirs": {r["id"]: r["asset_dir"] for r in receipts},
+            "plate_parts": sorted(r["id"] for r in receipts if plate_mesh_rel(r["asset_dir"]) in files),
             "shared_dir": "/Game/FIXS/Vehicles/_Shared",
             "cooked_at": datetime.datetime.now().isoformat(timespec="seconds")}
-    manifests = {r["id"]: r["manifest"] for r in receipts if r.get("manifest")}
     return write_archive(out_path, files, info, manifests)
 
 
@@ -224,6 +250,14 @@ def install(tar_path, package_root, carla_root, log=print):
                 os.makedirs(dest, exist_ok=True)
                 with open(os.path.join(dest, "vehicle.yaml"), "wb") as fh:
                     fh.write(tar.extractfile(mf).read())
+            for m in members:
+                pre = "manifests/{}/plate/".format(bp_id)
+                if m.name.startswith(pre) and m.isfile():
+                    f = os.path.join(dest, "plate", m.name[len(pre):])
+                    if not os.path.isfile(f):
+                        os.makedirs(os.path.dirname(f), exist_ok=True)
+                        with open(f, "wb") as fh:
+                            fh.write(tar.extractfile(m).read())
     for bp_id, r in catalog.registered_receipts(carla_root):
         if bp_id not in info["ids"]:
             r["registered"] = False
@@ -236,6 +270,7 @@ def install(tar_path, package_root, carla_root, log=print):
             "asset_dir": info["asset_dirs"][bp_id],
             "manifest": manifest if os.path.isfile(manifest) else None,
             "registered": True, "cook": os.path.abspath(tar_path), "cook_carla": info.get("carla"),
+            "plate_part": bp_id in info.get("plate_parts", []),
             "installed_at": datetime.datetime.now().isoformat(timespec="seconds")})
     return list(info["ids"])
 

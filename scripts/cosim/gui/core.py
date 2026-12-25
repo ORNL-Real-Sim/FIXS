@@ -141,7 +141,7 @@ class RunRequest:
 
     def __init__(self, setup=None, app=None, map=None, config=None, sumo_gui=None,
                  sumo_only=False, engine=None, fast=False, app_args=None, log=False,
-                 ego=None, ego_color=None, extra=()):
+                 ego=None, ego_color=None, plate=None, extra=()):
         self.setup = setup
         self.app = app
         self.map = map
@@ -154,6 +154,7 @@ class RunRequest:
         self.log = log
         self.ego = ego
         self.ego_color = ego_color
+        self.plate = plate                 # {"text", "style"}: the ego's licence plate
         self.extra = list(extra)
 
     def args(self):
@@ -182,6 +183,9 @@ class RunRequest:
             a += ["--ego", self.ego]
         if self.ego_color:
             a += ["--ego-color", self.ego_color]
+        if self.plate:
+            a += ["--ego-plate", self.plate.get("text") or "",
+                  "--ego-plate-style", self.plate.get("style") or "own"]
         return a + self.extra
 
 
@@ -265,7 +269,7 @@ def car_choice(config, state=None):
 
 
 def set_car_choice(config, ego, ego_color, plate=None):
-    """Remember the car, paint and plate ({"text", "style"}, shown in the window only)."""
+    """Remember the car, paint and plate ({"text", "style"}) picked for `config`."""
     doc = load_gui_state()
     cars = doc.setdefault("cars", {})
     key = os.path.normcase(os.path.abspath(config)) if config else ""

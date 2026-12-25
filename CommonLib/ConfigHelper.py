@@ -49,6 +49,31 @@ def parseEgoColor(value):
     return ",".join(str(c) for c in rgb)
 
 
+#: CarlaSetup.EgoPlate.style values (Carla/vehicles/preview.PLATE_STYLES); none = the car's own design.
+EGO_PLATE_STYLES = ("generic", "IL", "TN", "CA", "VA", "GA", "AZ")
+
+
+def parseEgoPlate(value):
+    """CarlaSetup.EgoPlate as {"text", "style"} (either may be None), or None when unset.
+
+    A plain string is the text on the car's own plate design."""
+    if value is None or value == "" or value == {}:
+        return None
+    if isinstance(value, str):
+        value = {"text": value}
+    if not isinstance(value, dict) or set(value) - {"text", "style"}:
+        raise SystemExit("ERROR: CarlaSetup.EgoPlate must be a text or {text, style}, got %r" % (value,))
+    text = value.get("text")
+    style = value.get("style")
+    if text is not None and not isinstance(text, (str, int)):
+        raise SystemExit("ERROR: CarlaSetup.EgoPlate.text must be a string, got %r" % (text,))
+    if style is not None and style not in EGO_PLATE_STYLES:
+        raise SystemExit("ERROR: CarlaSetup.EgoPlate.style must be one of %s, got %r"
+                         % (", ".join(EGO_PLATE_STYLES), style))
+    text = str(text).strip() if text is not None and str(text).strip() else None
+    return {"text": text, "style": style} if (text or style) else None
+
+
 class ConfigHelper:
     def __init__(self):
         # Initialize the s_mapTypeValues
@@ -214,6 +239,8 @@ class ConfigHelper:
         self.Carla_setup["EgoBlueprintSet"] = bool(carla_node.get("EgoBlueprint"))
         # #470: "R,G,B" for the blueprint's `color` attribute; "" leaves CARLA's pick.
         self.Carla_setup["EgoColor"] = parseEgoColor(carla_node.get("EgoColor"))
+        # #78: {text, style} lettered on a library car's plate part; None keeps its own plate.
+        self.Carla_setup["EgoPlate"] = parseEgoPlate(carla_node.get("EgoPlate"))
         # #470: a library vehicle's vehicle.yaml; "" = the one import_vehicle.py installed for EgoBlueprint.
         self.Carla_setup["EgoVehicleManifest"] = str(self.parserString(carla_node, "EgoVehicleManifest", "") or "")
         self.Carla_setup["EgoSpawnPose"] = [float(v) for v in (carla_node.get("EgoSpawnPose") or [])]
