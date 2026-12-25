@@ -82,6 +82,24 @@ scenario, and reaches the run as `--ego-route FILE`: `fixs.sumo.scenario()` swap
 in for the ego of any app with an `ego.rou.xml`, and a scenario with CARLA also gets
 `CarlaSetup.EgoRoutePoints` in the run's copy of the yaml.
 
+## The Scenario tab
+
+The Scenario tab shows the scenario yaml the Run tab points at as a board
+(`gui/scenario_canvas.py` over `gui/scenario_model.py`): the traffic simulator,
+TrafficLayer, application and XIL clients, CARLA, CarMaker, the data log and the
+views as blocks, and TraCI and the client subscriptions as wires labelled with
+their port and message kinds. Every block that can be off has one switch (CARLA is
+one block, server and bridge together); the data log is wired to CARLA because only
+the CARLA bridges write `DataLogSetup`. The inspector edits a block's keys in plain
+words, the checks catch port clashes and settings TrafficLayer refuses, and the
+YAML strip shows what Save writes.
+
+**New ▾** starts from a template or duplicates the file; **Undo / Redo** cover every
+edit. **Save** edits the file in place and keeps its comments: an untouched file
+round-trips byte-identical. **Use in Run tab** points the Run tab at a saved file,
+and a save refreshes the Run tab. Block positions are kept per file in
+`~/.fixs/scenario_layouts/`.
+
 ## How it is built: the engine is the backend
 
 The window does not implement co-simulation. Each button starts `run_cosim` with
