@@ -44,6 +44,7 @@ import xml.etree.ElementTree as ET
 import app_catalog
 import env_setup as env
 import fixs_paths
+import frontdoor
 import port_slots
 import run_profile
 import run_registry
@@ -2644,7 +2645,7 @@ class _Parser(argparse.ArgumentParser):
     _asking = False
 
     def parse_args(self, args=None, namespace=None):
-        argv = list(sys.argv[1:] if args is None else args)
+        argv = frontdoor.join_values(self, list(sys.argv[1:] if args is None else args))
         # _interactive() needs parsed args, which do not exist yet: same rule,
         # read off the raw command line.
         if not (sys.stdin.isatty() and "--serve" not in argv):
@@ -2675,9 +2676,10 @@ class _Parser(argparse.ArgumentParser):
             ask = self._value_problem(message)
             if ask is not None:
                 raise ask
+        p = frontdoor.prog()
         sys.stderr.write(f"\n[cosim] {message}\n\n"
-                         f"        run_cosim --help          the common options\n"
-                         f"        run_cosim.py --help       every engine option\n")
+                         f"        {p} --help          the common options\n"
+                         f"        {p} --help all      every engine option\n")
         sys.exit(2)
 
     def _value_problem(self, message):
@@ -4402,8 +4404,10 @@ def declared_engine(staged, config_yaml):
 
 def build_parser():
     """The engine's options. fixs.batch checks a Run against it, so options live only here."""
-    ap = _Parser(description=__doc__,
+    ap = _Parser(description=__doc__, add_help=False,
                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-h", "--help", action=frontdoor.HelpAction,
+                    help="the common options; 'advanced' for more, 'all' for this list")
     ap.add_argument("--app", default=None,
                     help="application to run, by id, from the app repo's apps/apps.json. "
                          "Omit it and you pick from the declared apps; the choice "
@@ -4735,6 +4739,7 @@ def main():
     args = ap.parse_args()
     if args.app_args is not None:
         os.environ["COSIM_APP_ARGS"] = args.app_args
+    frontdoor.route_record(args)
     global _RUN_INFO
     _RUN_INFO = os.path.abspath(args.run_info) if args.run_info else None
     # --reimport PATH parses as a string in args.reimport; split it out here so
@@ -6056,6 +6061,7 @@ def serve_forever():
 
 
 if __name__ == "__main__":
+    sys.argv = frontdoor.ask_options(build_parser, __file__, call=run_registry.LEASH.call)
     # Parsed here only to decide whether this is a one-shot run or a service;
     # main() does the real argument handling.
     if "--serve" in sys.argv and "--peer" in sys.argv:
@@ -6080,4 +6086,5 @@ if __name__ == "__main__":
         raise
     if _rc:
         _say_checkpoint_kept()
-    sys.exit(_rc)
+    sys.exit(frontdoor.after_oneshot(build_parser, __file__, sys.argv[1:], _rc,
+                                     call=run_registry.LEASH.call))

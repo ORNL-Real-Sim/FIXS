@@ -20,11 +20,17 @@
 #  Do not edit your copy: an update will tell you when the contract version above
 #  has moved, and the answer is to re-download rather than to patch.
 #
-#      ./FIXS.sh --help              every option, from the engine
+#      ./FIXS.sh                     run (from a terminal with no options: asks for them)
+#      ./FIXS.sh --help              the common options, from the engine
 #      ./FIXS.sh --update-fixs       fetch or refresh the FIXS build
 # ============================================================================
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+export FIXS_FRONTDOOR="$ROOT/$(basename "$0")"
+# A terminal and no options (a file manager's launch, or a bare ./FIXS.sh): run_cosim asks.
+if [[ $# -eq 0 && -t 0 ]]; then
+    export FIXS_ASK_OPTIONS=1
+fi
 
 FRONTDOOR_CONTRACT=1
 DEFAULT_REPO="ORNL-Real-Sim/FIXS"
