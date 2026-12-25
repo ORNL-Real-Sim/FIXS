@@ -90,16 +90,3 @@ def test_cli_name_resolves_to_the_library_id(monkeypatch):
     monkeypatch.setattr(vcat, "resolve_repo", lambda repo=None, app_root=None: "lib")
     assert run_cosim.resolve_ego("rav4_prime") == RAV4
     assert run_cosim.resolve_ego(RAV4) == RAV4
-
-
-def test_app_default_vehicle_fills_a_setup_with_no_vehicle_answer(monkeypatch):
-    """`--app X` and setups saved before X had a default skip the app menu, so binding fills it."""
-    anl = {"id": "anl", "defaults": {"ego": RAV4}}
-    monkeypatch.setattr(run_cosim.app_catalog, "find_app", lambda apps, i: anl if i == "anl" else None)
-    monkeypatch.setattr(run_cosim.app_catalog, "stage_configs", lambda app: [])
-    bind = lambda rec: run_cosim._bind_app(rec, [anl], {}) and rec
-    assert bind({"app": "anl"})["ego"] == RAV4
-    assert bind({"app": "anl", "ego": EV6})["ego"] == EV6          # a pick or --ego wins
-    assert bind({"app": "anl", "ego": None})["ego"] is None         # "the scenario's own" was a pick
-    anl["defaults"] = {}
-    assert "ego" not in bind({"app": "anl"})

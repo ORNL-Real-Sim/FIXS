@@ -37,8 +37,7 @@ Schema (schema: 1)
                                         #   runs under this interpreter - no wrapper.
                                         #   See below - run_cosim does not read its args.
       "defaults": {                     # optional per-app run defaults (CLI wins)
-        "engine": "py"|"cpp", "sumo_gui": true,
-        "ego": "vehicle.toyota.rav4_prime"  # replaces the yaml's CarlaSetup.EgoBlueprint
+        "engine": "py"|"cpp", "sumo_gui": true
       },                                # no timestep: the scenario yaml owns the
                                         # cadence, and SUMO's step is the FIXS feed
       "sumo_args": {                    # optional: this app's deviations from the

@@ -3455,9 +3455,6 @@ def _bind_app(rec, apps, ctx):
     ctx["app"] = app
     ctx["staged"] = app_catalog.stage_configs(app) if app else []
     _scope_config(rec, ctx)
-    # A setup with no vehicle answer (--app, or saved before the app had a default) takes the app's.
-    if app and "ego" not in rec and app["defaults"].get("ego"):
-        rec["ego"] = app["defaults"]["ego"]
     return app
 
 
@@ -4189,7 +4186,7 @@ def _edit_slots(slots, rec, ctx, cfg, apps, catalog, repo, tag_prefix, args=None
                 # App defaults sit under the CLI and the saved setup, above the
                 # built-ins - so switching app brings its preferred engine with it.
                 rec.pop("ego", None)              # the vehicle picked for the app we left
-                for key in ("engine", "sumo_gui", "ego"):
+                for key in ("engine", "sumo_gui"):
                     if app["defaults"].get(key) is not None:
                         rec[key] = app["defaults"][key]
         elif slot == "map":
