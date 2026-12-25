@@ -3957,7 +3957,23 @@ def fingerprint(cfg, host, port):
             "carla_root": (cfg or {}).get("carla_root"),
             "ue4_root": (cfg or {}).get("ue4_root"),
             "carla_host": host, "carla_port": port,
-            "carla_local": _is_local_host(host)}
+            "carla_local": _is_local_host(host),
+            "carla_known": _carla_known(cfg)}
+
+
+def _carla_known(cfg):
+    """Folders for each CARLA mode: carla.json's history first, then what is found on disk."""
+    known = dict((cfg or {}).get("known") or {})
+    env._remember(known, cfg or {})
+    try:
+        found = env.find_carla_installs()
+    except Exception:
+        found = {}
+    if "packaged" not in known and found.get("packaged"):
+        known["packaged"] = {"carla_root": found["packaged"][0]}
+    if "source" not in known and found.get("source"):
+        known["source"] = {k: v for k, v in found["source"][0].items() if v}
+    return known
 
 
 def print_fingerprint(cfg, host, port):
