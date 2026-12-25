@@ -15,12 +15,20 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QSizePolicy
 BASE_PT = 10
 
 
+FAMILIES = ("Segoe UI Variable Text", "Segoe UI", "Inter", "Noto Sans")
+
+
 def apply(app):
-    """Base font for the whole window, at least BASE_PT."""
+    """Base font for the whole window: the platform's UI family, at least BASE_PT."""
+    from PySide6.QtGui import QFontDatabase
     f = app.font()
+    have = set(QFontDatabase.families())
+    family = next((n for n in FAMILIES if n in have), None)
+    if family:
+        f.setFamily(family)
     if f.pointSizeF() < BASE_PT:
         f.setPointSizeF(BASE_PT)
-        app.setFont(f)
+    app.setFont(f)
 
 
 def _pal(widget=None):
