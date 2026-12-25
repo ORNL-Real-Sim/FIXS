@@ -587,6 +587,8 @@ def _normalize_app(raw, schema=LEGACY_SCHEMA, base=None):
            "carla_args": carla_args,
            "requirements": requirements,
            "needs_map_sumo": needs_map_sumo,
+           # The app reads COSIM_EGO_ROUTE and drives that route instead of its preset.
+           "custom_route": bool(raw.get("custom_route")),
            "launch": launch}
     # Where the folder actually is, decided once, here, where the manifest that
     # declared it is still in hand. Everything downstream reads app['path'] and

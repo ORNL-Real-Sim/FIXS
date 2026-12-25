@@ -3296,7 +3296,15 @@ def _apply_cli(rec, args):
     elif args.app is not None:
         rec["app"] = args.app
     if args.map is not None:
+        if args.map != rec.get("map"):
+            rec.pop("ego_route", None)        # a route belongs to the map it was drawn on
         rec["map"], rec["map_origin"], rec["map_local"] = args.map, None, None
+    if getattr(args, "ego_route", None) is not None:
+        route = _ego_route_arg(args.ego_route)
+        if route:
+            rec["ego_route"] = route
+        else:
+            rec.pop("ego_route", None)
     if args.config is not None:
         rec["config"] = args.config
         # Scope is corrected against the app's staged yamls once the app is bound
@@ -3318,6 +3326,107 @@ def _apply_cli(rec, args):
     # the engines read. Parking a copy on the record was worse than useless: the
     # record's copy is stripped before saving and nothing ever read it, while the
     # summary kept deriving line 5 from the yaml, so --carla-host looked ignored.
+
+
+# --------------------------------------------------------------------------- #
+# Custom ego route (--ego-route) and the map view's files (--list maps)
+# --------------------------------------------------------------------------- #
+def _load_ego_route(path):
+    with open(path, encoding="utf-8") as f:
+        route = json.load(f)
+    if not isinstance(route, dict) or not route.get("edges"):
+        raise ValueError("it lists no edges")
+    return route
+
+
+def _ego_route_arg(value):
+    """--ego-route: the route file's absolute path, or None for 'none' / ''."""
+    if not value or value.strip().lower() == "none":
+        return None
+    path = os.path.abspath(value)
+    try:
+        _load_ego_route(path)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"[cosim] --ego-route {value}: not a route file ({exc})")
+    return path
+
+
+def ego_route_for_run(path, app, map_name):
+    """The route this run applies, or None (said why), and COSIM_EGO_ROUTE for the app."""
+    os.environ.pop("COSIM_EGO_ROUTE", None)
+    if not path:
+        return None
+    try:
+        route = _load_ego_route(path)
+    except (OSError, ValueError) as exc:
+        print(f"[cosim] WARNING: custom ego route {path} is unreadable ({exc}); "
+              f"the app drives its own route.")
+        return None
+    if route.get("map") and map_name and route["map"] != map_name:
+        print(f"[cosim] WARNING: the custom ego route was drawn on '{route['map']}', not "
+              f"'{map_name}'; the app drives its own route.")
+        return None
+    if not app or not app.get("custom_route"):
+        print(f"[cosim] WARNING: {'this run has no app' if not app else repr(app['id']) + ' does not declare custom_route'}"
+              f", so nothing can drive the custom ego route; the scenario's own route is used.")
+        return None
+    os.environ["COSIM_EGO_ROUTE"] = path
+    print(f"[cosim] ego route: custom, {len(route['edges'])} edges ({os.path.basename(path)})")
+    return route
+
+
+def ego_route_overlay(route, config_yaml):
+    """The yaml overlay a custom route needs: its points as CarlaSetup.EgoRoutePoints."""
+    if not route or not route.get("points") or not config_yaml or \
+            not os.path.isfile(config_yaml) or not scenario_has_carla(config_yaml):
+        return {}
+    return {"CarlaSetup": {"EgoRoutePoints": route["points"]}}
+
+
+def map_view_files(name, title=None):
+    """What the FIXS window's map view reads for map `name`: the cached bundle's net and
+    xodr, the place named in the library title, and the geo centre from the net."""
+    import glob
+    import re
+    root = os.path.join(os.environ.get("FIXS_MAP_CACHE")
+                        or os.path.join(os.path.dirname(env.CONFIG_PATH), "maps"), name)
+    nets = sorted(glob.glob(os.path.join(root, "sumo", "**", "*.net.xml"), recursive=True))
+    xodrs = sorted(glob.glob(os.path.join(root, "carla", "**", "*.xodr"), recursive=True))
+    place = None
+    m = re.search(r"\(([^)]+)\)", title or "")
+    if m:
+        place = m.group(1)
+    return {"net": nets[0] if nets else None, "xodr": xodrs[0] if xodrs else None,
+            "place": place, "center": _net_center(nets[0]) if nets else None}
+
+
+def _net_center(net_xml):
+    """[lon, lat] of a SUMO net's middle, from its <location>, or None."""
+    import re
+    try:
+        with open(net_xml, encoding="utf-8", errors="replace") as f:
+            head = f.read(20000)
+    except OSError:
+        return None
+    loc = re.search(r"<location\b[^>]*>", head)
+    if not loc:
+        return None
+    attrs = dict(re.findall(r'(\w+)="([^"]*)"', loc.group(0)))
+    try:
+        b = [float(v) for v in attrs.get("origBoundary", "").split(",")]
+        if len(b) == 4 and any(b) and -180 <= b[0] <= 180 and -90 <= b[1] <= 90:
+            return [round((b[0] + b[2]) / 2, 6), round((b[1] + b[3]) / 2, 6)]
+        proj = attrs.get("projParameter", "").strip()
+        c = [float(v) for v in attrs.get("convBoundary", "").split(",")]
+        o = [float(v) for v in attrs.get("netOffset", "0,0").split(",")]
+        if proj and proj != "!" and len(c) == 4:
+            from pyproj import Transformer
+            lon, lat = Transformer.from_crs(proj, "EPSG:4326", always_xy=True).transform(
+                (c[0] + c[2]) / 2 - o[0], (c[1] + c[3]) / 2 - o[1])
+            return [round(lon, 6), round(lat, 6)]
+    except Exception:
+        return None
+    return None
 
 
 def _declare_app(map_name=None):
@@ -3936,7 +4045,7 @@ def _listing(what):
         return {"path": run_profile.profiles_path(), "last": doc.get("last"),
                 "setups": [dict({k: rec.get(k) for k in
                                  ("app", "map", "map_origin", "config", "config_scope",
-                                  "sumo_gui", "engine", "updated", "partial")},
+                                  "sumo_gui", "engine", "updated", "partial", "ego_route")},
                                 name=name, summary=run_profile.summarize(rec))
                            for name in run_profile.order(doc)
                            for rec in [doc["setups"][name]]]}
@@ -3948,6 +4057,7 @@ def _listing(what):
                 "id": app["id"], "title": app["title"], "note": app.get("note"),
                 "path": app.get("path"), "maps": app.get("maps") or [],
                 "launch": app.get("launch"), "defaults": app.get("defaults") or {},
+                "custom_route": bool(app.get("custom_route")),
                 # `staged` is the path --config should name: the machine-local copy
                 # run_cosim stages the repo's yaml to and reads from (app_catalog.
                 # stage_configs). It may not exist yet - the run creates it.
@@ -3980,6 +4090,8 @@ def _listing(what):
                                             "cached": False, "location": None})
             rec.update(library=True, title=ent.get("title"),
                        location=ent.get("location"))
+        for rec in by_name.values():
+            rec.update(map_view_files(rec["name"], rec.get("title")))
         return {"carla_mode": mode,
                 "maps": [by_name[n] for n in sorted(by_name, key=str.lower)]}
     raise ValueError(what)
@@ -4502,6 +4614,7 @@ def _rec_to_args(rec, args):
     args.app = rec.get("app")
     args.map = rec.get("map")
     args.config = rec.get("config")
+    args.ego_route = rec.get("ego_route")
     # The saved choice, unless this run explicitly asked otherwise. Tri-state, so
     # "not passed" (None) is distinguishable from "--no-sumo-gui" (False) - and an
     # explicit flag changes only this run, never the stored setup (see _apply_cli).
@@ -5012,6 +5125,11 @@ def build_parser():
     ap.add_argument("--app-args", default=None, metavar="ARGS",
                     help="the app's own options, as one string (e.g. \"--egoDepart 29400\"); "
                          "handed to its launch command as COSIM_APP_ARGS")
+    ap.add_argument("--ego-route", default=None, metavar="FILE",
+                    help="a custom ego route, as the FIXS window's route editor saves it: an app "
+                         "that declares custom_route drives it instead of its preset, and the run's "
+                         "yaml gets it as CarlaSetup.EgoRoutePoints. Saved with the setup; "
+                         "'none' goes back to the app's own route")
     ap.add_argument("--run-info", default=None, metavar="FILE",
                     help="also write this run's record (run id, port slot, ports, yaml) to "
                          "FILE; the run dir holding fixs_run.json is removed when the run ends")
@@ -5571,6 +5689,7 @@ def main():
     _begin_run(app, args.config or setup.get("config"),
                None if (args.no_launch or args.sumo_only) else args.carla_port)
     _claim_slot(args, args.config or setup.get("config"))
+    ego_route = ego_route_for_run(getattr(args, "ego_route", None), app, args.map)
     if app and app.get("launch"):
         # The yaml this run will hand TrafficLayer. Known already for a config that
         # was chosen (--config, or the one the profile remembers); a first run that
@@ -5994,8 +6113,11 @@ def main():
         run_profile.save(setup_name, setup)
     args.map = target_map
     # After the write-throughs and the profile save, so both keep the chosen yaml.
-    if app_overlay and os.path.isfile(config_yaml):
-        config_yaml = write_run_config(config_yaml, app_overlay, app["id"])
+    # The app's overlay wins: an app that takes the route re-lays its points on its own lane.
+    run_overlay = _merged(ego_route_overlay(ego_route, config_yaml), app_overlay or {})
+    if run_overlay and os.path.isfile(config_yaml):
+        config_yaml = write_run_config(config_yaml, run_overlay,
+                                       app["id"] if app_overlay else "ego route")
         _record_run(user_config_yaml, config_yaml)
 
     # TL + sign placement (source build only; idempotent via markers). Runs after

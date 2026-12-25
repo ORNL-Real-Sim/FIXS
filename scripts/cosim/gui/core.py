@@ -137,7 +137,7 @@ class RunRequest:
 
     def __init__(self, setup=None, app=None, map=None, config=None, sumo_gui=None,
                  sumo_only=False, engine=None, fast=False, app_args=None, log=False,
-                 extra=()):
+                 ego_route=None, extra=()):
         self.setup = setup
         self.app = app
         self.map = map
@@ -148,6 +148,7 @@ class RunRequest:
         self.fast = fast
         self.app_args = app_args
         self.log = log
+        self.ego_route = ego_route        # route file; "" goes back to the app's own route
         self.extra = list(extra)
 
     def args(self):
@@ -172,6 +173,8 @@ class RunRequest:
             a += ["--app-args", self.app_args]
         if self.log:
             a.append("--log")
+        if self.ego_route is not None:
+            a += ["--ego-route", self.ego_route or "none"]
         return a + self.extra
 
 
