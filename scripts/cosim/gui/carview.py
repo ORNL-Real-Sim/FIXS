@@ -1,5 +1,5 @@
 """
-gui/carview.py - the car picker of the FIXS window: pick the ego car and its paint.
+gui/carview.py - the car picker of the FIXS window: pick the ego car, its paint and plate.
 
 Laid out like CarMaker's vehicle data set: a header to choose by (picture, paint,
 headline numbers), then one short page per subsystem for the data set you pick. Each
@@ -9,13 +9,14 @@ import math
 import os
 import sys
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRectF, QRegularExpression, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
+                           QRegularExpressionValidator)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QColorDialog,
                                QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QPushButton, QScrollArea, QSizePolicy, QTabWidget, QToolButton,
-                               QToolTip, QVBoxLayout, QWidget)
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QSlider,
+                               QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from . import style
 
@@ -45,24 +46,57 @@ def rgb_text(rgb):
     return ",".join(str(int(c)) for c in rgb) if rgb else None
 
 
-def preview_image(v, rgb=None):
-    """The vehicle's cached preview with `rgb` paint as a QImage, or None if none is cached."""
-    preview = vehicles_modules()
-    d = preview.cached(v) if v.get("cached") else None
-    if not d:
-        return None
-    arr = preview.compose(d, rgb)
+def _qimage(arr):
     h, w = arr.shape[:2]
+    if arr.shape[2] == 3:
+        return QImage(arr.tobytes(), w, h, 3 * w, QImage.Format.Format_RGB888).copy()
     return QImage(arr.tobytes(), w, h, 4 * w, QImage.Format.Format_RGBA8888).copy()
 
 
-def render_preview(v):
-    """Render (slow, off the UI thread) and return the preview dir."""
-    return vehicles_modules().render(v)
+def preview_image(v, rgb=None, plate=None, frame=None):
+    """The vehicle's cached still (or turntable frame `frame`) with `rgb` paint and `plate`
+    (None, a text, or {"text", "style"}) as a QImage, or None if none is cached."""
+    preview = vehicles_modules()
+    if frame is None:
+        d = preview.cached(v) if v.get("cached") else None
+    else:
+        d = (preview.turntable(v) or [None])[0] if v.get("cached") else None
+    if not d:
+        return None
+    return _qimage(preview.compose(d, rgb, plate, frame))
+
+
+def plate_image(v, plate=None):
+    """The car's licence plate for choice `plate` (None: its own) as a QImage, or None."""
+    preview = vehicles_modules()
+    d = preview.cached(v) if v.get("cached") else None
+    arr = preview.plate_image(d, plate) if d else None
+    return _qimage(arr) if arr is not None else None
 
 
 def can_render(v):
     return v.get("cached") and vehicles_modules().can_render(v)
+
+
+# Renders in flight and their progress, by blueprint id: they outlive a closed dialog, so a
+# reopened one picks the progress up instead of starting a second render.
+JOBS = {}
+
+
+def start_render(v, run_async):
+    """Render `v`'s still and turntable off the UI thread unless that is running already."""
+    bp = v["id"]
+    if bp in JOBS:
+        return
+    job = JOBS[bp] = {"done": 0, "total": vehicles_modules().TURN_FRAMES, "error": None}
+
+    def finished(res):
+        if isinstance(res, Exception):
+            job["error"] = str(res)
+        job["finished"] = True
+
+    run_async(lambda: vehicles_modules().render_all(v, progress=lambda d, t: job.update(done=d, total=t)),
+              finished)
 
 
 def kpis(v):
@@ -261,14 +295,65 @@ class Swatch(QToolButton):
             f"QToolButton:checked {{ border: 4px solid {sel}; }}")
 
 
-class CarDialog(QDialog):
-    """Choose the ego car and paint. result_choice() -> (ego id or None, "R,G,B" or None);
-    None means "the scenario's own"."""
+class Turntable(QLabel):
+    """The car picture: drag sideways, scroll, or press the arrow keys to turn the car."""
 
-    previewReady = Signal(str)
+    turned = Signal(int)
+    STEP_PX = 14
+
+    def __init__(self, parent=None):
+        super().__init__(parent, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.drag_x = None
+        self.can_turn = False
+
+    def set_turnable(self, on):
+        self.can_turn = on
+        self.setCursor(Qt.CursorShape.OpenHandCursor if on else Qt.CursorShape.ArrowCursor)
+        self.setToolTip("Drag sideways to turn the car" if on else "")
+
+    def mousePressEvent(self, e):
+        if self.can_turn and e.button() == Qt.MouseButton.LeftButton:
+            self.drag_x = e.position().x()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.drag_x is not None:
+            steps = int((e.position().x() - self.drag_x) / self.STEP_PX)
+            if steps:
+                self.drag_x += steps * self.STEP_PX
+                self.turned.emit(steps)
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.drag_x is not None:
+            self.drag_x = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseReleaseEvent(e)
+
+    def wheelEvent(self, e):
+        if self.can_turn and e.angleDelta().y():
+            self.turned.emit(1 if e.angleDelta().y() < 0 else -1)
+            return
+        super().wheelEvent(e)
+
+    def keyPressEvent(self, e):
+        if self.can_turn and e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            self.turned.emit(-1 if e.key() == Qt.Key.Key_Left else 1)
+            return
+        super().keyPressEvent(e)
+
+
+class CarDialog(QDialog):
+    """Choose the ego car, paint and plate. result_choice() -> (ego id or None, "R,G,B" or
+    None); result_choice(plate=True) adds the plate: None for the car's own, else
+    {"text": str or None, "style": PLATE_STYLES key or None} (None style: the car's own design,
+    None text: its own characters, or DEFAULT_PLATE_TEXT on a state style). None means
+    "the scenario's own"."""
 
     def __init__(self, vehicles, own_ego, own_color, ego=None, color=None, scenario_owner=None,
-                 run_async=None, parent=None):
+                 run_async=None, parent=None, plate=None):
         super().__init__(parent)
         self.setWindowTitle("FIXS - choose the ego car")
         avail = QApplication.primaryScreen().availableGeometry()
@@ -280,7 +365,14 @@ class CarDialog(QDialog):
         self.color_set = color is not None
         self.run_async = run_async
         self.owner = scenario_owner
-        self.rendering = set()
+        self.plate_text, self.plate_style = vehicles_modules().plate_spec(plate)
+        self.frame = 0
+        self.turn = None                 # (preview dir, rendered frames, frame count) of the pick
+        self.pixmaps = {}
+        self.poll = QTimer(self, interval=300)
+        self.poll.timeout.connect(self._poll)
+        self.warm = QTimer(self, singleShot=True, interval=0)
+        self.warm.timeout.connect(self._warm_next)
         self._build()
         self._select(self.pick)
 
@@ -308,10 +400,32 @@ class CarDialog(QDialog):
         left.addWidget(style.help_label("Library cars are installed into CARLA on their first run. "
                                         "Stock cars ship with CARLA."))
 
-        self.picture = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
-        self.picture.setMinimumSize(360, 190)
+        self.picture = Turntable()
+        self.picture.setMinimumSize(360, 200)
         self.picture.setWordWrap(True)
         self.picture.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.picture.turned.connect(lambda n: self._turn_to(self.frame + n))
+        self.left_btn = QToolButton(arrowType=Qt.ArrowType.LeftArrow, autoRepeat=True)
+        self.right_btn = QToolButton(arrowType=Qt.ArrowType.RightArrow, autoRepeat=True)
+        self.left_btn.setToolTip("Turn the car")
+        self.right_btn.setToolTip("Turn the car")
+        self.left_btn.clicked.connect(lambda: self._turn_to(self.frame - 1))
+        self.right_btn.clicked.connect(lambda: self._turn_to(self.frame + 1))
+        self.angle = QSlider(Qt.Orientation.Horizontal)
+        self.angle.setRange(0, vehicles_modules().TURN_FRAMES - 1)
+        self.angle.setPageStep(3)
+        self.angle.valueChanged.connect(self._turn_to)
+        self.turn_note = QLabel()
+        self.turn_bar = QWidget()
+        turnbar = QHBoxLayout(self.turn_bar)
+        turnbar.setContentsMargins(0, 0, 0, 0)
+        turnbar.addWidget(self.left_btn)
+        turnbar.addWidget(self.angle, 1)
+        turnbar.addWidget(self.right_btn)
+        turnbar.addWidget(self.turn_note)
+        stage = QVBoxLayout()
+        stage.addWidget(self.picture, 1)
+        stage.addWidget(self.turn_bar)
         self.name = QLabel()
         f = self.name.font()
         f.setPointSizeF(f.pointSizeF() * 1.5)
@@ -325,6 +439,43 @@ class CarDialog(QDialog):
         self.swatch_group = QButtonGroup(self)
         self.swatch_group.setExclusive(True)
         self.paint_label = QLabel(wordWrap=True)
+        self.plate_edit = QLineEdit()
+        self.plate_edit.setMaxLength(vehicles_modules().PLATE_CHARS)
+        self.plate_edit.setValidator(QRegularExpressionValidator(QRegularExpression("[A-Za-z0-9 -]*")))
+        self.plate_edit.setText(self.plate_text or "")
+        self.plate_edit.setFixedWidth(self.fontMetrics().horizontalAdvance("M") * 9)
+        self.plate_edit.setToolTip("Up to {} letters, digits, spaces and dashes".format(
+            vehicles_modules().PLATE_CHARS))
+        self.plate_edit.textEdited.connect(self._plate_typed)
+        self.plate_style_box = QComboBox()
+        self.plate_style_box.addItem("Car's own design", None)
+        for key, st in vehicles_modules().PLATE_STYLES.items():
+            self.plate_style_box.addItem(st["name"], key)
+        self.plate_style_box.setCurrentIndex(max(0, self.plate_style_box.findData(self.plate_style)))
+        self.plate_style_box.setToolTip("The plate's look; state looks are drawn here, not copied")
+        self.plate_style_box.currentIndexChanged.connect(lambda _i: self._plate_changed())
+        self.plate_edit.setPlaceholderText(vehicles_modules().DEFAULT_PLATE_TEXT if self.plate_style
+                                           else "its own")
+        self.plate_own = QPushButton("Own plate")
+        self.plate_own.setAutoDefault(False)
+        self.plate_own.setToolTip("The plate the car comes with")
+        self.plate_own.clicked.connect(self._own_plate)
+        self.plate_pic = QLabel()
+        self.plate_note = style.help_label("")
+        plate_row = QHBoxLayout()
+        plate_row.addWidget(QLabel("Plate"))
+        plate_row.addWidget(self.plate_edit)
+        plate_row.addWidget(self.plate_style_box)
+        plate_row.addWidget(self.plate_own)
+        plate_row.addStretch(1)
+        self.plate_box = QWidget()
+        pl = QVBoxLayout(self.plate_box)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addLayout(plate_row)
+        pl.addWidget(self.plate_pic)
+        pl.addWidget(self.plate_note)
+        self.plate_timer = QTimer(self, singleShot=True, interval=200)
+        self.plate_timer.timeout.connect(self._plate_changed)
         info = QVBoxLayout()
         info.addWidget(self.name)
         info.addWidget(self.ident)
@@ -333,9 +484,11 @@ class CarDialog(QDialog):
         info.addSpacing(8)
         info.addLayout(self.swatch_row)
         info.addWidget(self.paint_label)
+        info.addSpacing(8)
+        info.addWidget(self.plate_box)
         info.addStretch(1)
         head = QHBoxLayout()
-        head.addWidget(self.picture, 3)
+        head.addLayout(stage, 3)
         head.addLayout(info, 2)
 
         self.ds_box = style.wide_combo(QComboBox(), 20)
@@ -369,7 +522,6 @@ class CarDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addLayout(body, 1)
         lay.addWidget(buttons)
-        self.previewReady.connect(self._preview_done)
 
     def _ordered(self):
         lib = [v for v in self.vehicles if not v.get("stock")]
@@ -403,6 +555,7 @@ class CarDialog(QDialog):
         self.ident.setText(f"<span style='font-family:Consolas'>{v['id']}</span> &nbsp;·&nbsp; {tag}")
         self._fill_kpis(v)
         self._fill_swatches(v)
+        self._fill_plate(v)
         self.ds_box.blockSignals(True)
         self.ds_box.clear()
         for ds in v.get("datasets") or []:
@@ -454,6 +607,7 @@ class CarDialog(QDialog):
             self.swatch_group.addButton(sw)
             self.swatch_row.addWidget(sw)
         custom = QPushButton("Custom…")
+        custom.setAutoDefault(False)
         custom.clicked.connect(self._custom)
         self.swatch_row.addWidget(custom)
         self.swatch_row.addStretch(1)
@@ -493,48 +647,186 @@ class CarDialog(QDialog):
                                 if (ds or {}).get("status") == "in_progress" else ""))
         self.pages.show_dataset(ds)
 
+    # ------------------------------------------------------------------ plate
+    def _fill_plate(self, v):
+        d = vehicles_modules().cached(v) if v.get("cached") else None
+        has = bool(d) and os.path.isfile(os.path.join(d, "plate.png"))
+        self.plate_box.setVisible(bool(v.get("cached")))
+        for w in (self.plate_edit, self.plate_style_box, self.plate_own, self.plate_pic):
+            w.setVisible(has)
+        if has:
+            self.plate_note.setText("The plate shows here only: CARLA runs keep the car's own plate.")
+        elif v.get("cached") and can_render(v):
+            self.plate_note.setText("The plate appears once the preview is rendered.")
+        else:
+            self.plate_note.setText("This car has no plate model to letter.")
+        self._show_plate(v)
+
+    def _show_plate(self, v):
+        img = plate_image(v, self._plate_choice()) if v and not self.plate_pic.isHidden() else None
+        if img is None:
+            self.plate_pic.clear()
+            return
+        dpr = self.devicePixelRatioF()
+        w = self.fontMetrics().horizontalAdvance("M") * 15
+        pm = QPixmap.fromImage(img).scaledToWidth(int(w * dpr), Qt.TransformationMode.SmoothTransformation)
+        pm.setDevicePixelRatio(dpr)
+        self.plate_pic.setPixmap(pm)
+
+    def _plate_choice(self):
+        if not self.plate_text and not self.plate_style:
+            return None
+        return {"text": self.plate_text, "style": self.plate_style}
+
+    def _own_plate(self):
+        self.plate_edit.setText("")
+        self.plate_style_box.blockSignals(True)
+        self.plate_style_box.setCurrentIndex(0)
+        self.plate_style_box.blockSignals(False)
+        self._plate_changed()
+
+    def _plate_typed(self, text):
+        pos = self.plate_edit.cursorPosition()
+        self.plate_edit.setText(text.upper())
+        self.plate_edit.setCursorPosition(pos)
+        self.plate_timer.start()
+
+    def _plate_changed(self):
+        self.plate_text = vehicles_modules().clean_plate_text(self.plate_edit.text())
+        self.plate_style = self.plate_style_box.currentData()
+        self.plate_edit.setPlaceholderText(vehicles_modules().DEFAULT_PLATE_TEXT if self.plate_style
+                                           else "its own")
+        v = self._vehicle(self.pick)
+        self._show_plate(v)
+        self._refresh_picture()
+
     # ------------------------------------------------------------------ picture
     def _paint_rgb(self):
         return self.rgb if self.color_set else self.own_color
 
-    def _refresh_picture(self):
-        v = self._vehicle(self.pick)
-        img = preview_image(v, self._paint_rgb()) if v else None
-        if img is not None:
-            dpr = self.picture.devicePixelRatioF()
-            pm = QPixmap.fromImage(img).scaled(self.picture.size() * dpr, Qt.AspectRatioMode.KeepAspectRatio,
+    def _shown_frame(self):
+        """The rendered turntable frame nearest the chosen angle, or None for the still."""
+        if not self.turn:
+            return None
+        done, n = self.turn[1], self.turn[2]
+        return min(done, key=lambda k: min((k - self.frame) % n, (self.frame - k) % n))
+
+    def _key(self, v, frame):
+        rgb, size = self._paint_rgb(), self.picture.size()
+        return (v["id"], frame, tuple(rgb) if rgb else None, self.plate_text, self.plate_style,
+                size.width(), size.height(), self.picture.devicePixelRatioF())
+
+    def _pixmap(self, v, frame):
+        size, dpr, rgb = self.picture.size(), self.picture.devicePixelRatioF(), self._paint_rgb()
+        key = self._key(v, frame)
+        if key not in self.pixmaps:
+            img = preview_image(v, rgb, self._plate_choice(), frame)
+            if img is None:
+                return None
+            if len(self.pixmaps) > 120:
+                self.pixmaps.clear()
+            pm = QPixmap.fromImage(img).scaled(size * dpr, Qt.AspectRatioMode.KeepAspectRatio,
                                                Qt.TransformationMode.SmoothTransformation)
             pm.setDevicePixelRatio(dpr)
-            self.picture.setPixmap(pm)
-            return
-        self.picture.setPixmap(QPixmap())
-        if v and can_render(v) and self.run_async:
-            self.picture.setText("Rendering a preview from the library mesh …")
-            if v["id"] not in self.rendering:
-                self.rendering.add(v["id"])
-                self.run_async(lambda: render_preview(v), lambda res, bp=v["id"]: self.previewReady.emit(bp))
-        elif v and v.get("stock"):
-            self.picture.setText("Stock CARLA vehicle\n(its model lives inside CARLA; no preview here)")
-        else:
-            self.picture.setText("No preview: the car is not downloaded yet.\nIt is installed on its first run.")
+            self.pixmaps[key] = pm
+        return self.pixmaps[key]
 
-    def _preview_done(self, bp):
-        self.rendering.discard(bp)
-        if bp == self.pick:
-            self._refresh_picture()
+    def _turn_to(self, frame):
+        n = self.angle.maximum() + 1
+        frame %= n
+        if frame == self.frame and self.angle.value() == frame:
+            return
+        self.frame = frame
+        self.angle.blockSignals(True)
+        self.angle.setValue(frame)
+        self.angle.blockSignals(False)
+        self._refresh_picture()
+
+    def _refresh_picture(self):
+        v = self._vehicle(self.pick)
+        self.turn = vehicles_modules().turntable(v) if v and v.get("cached") else None
+        turnable = bool(self.turn)
+        if turnable and self.angle.maximum() != self.turn[2] - 1:
+            self.angle.blockSignals(True)
+            self.angle.setRange(0, self.turn[2] - 1)
+            self.angle.blockSignals(False)
+            self.frame %= self.turn[2]
+        for w in (self.left_btn, self.right_btn, self.angle):
+            w.setEnabled(turnable)
+        self.picture.set_turnable(turnable)
+        self.turn_bar.setVisible(turnable)
+        pm = self._pixmap(v, self._shown_frame()) if v else None
+        if pm is not None:
+            self.picture.setPixmap(pm)
+            self.warm.start()
+        else:
+            self.picture.setPixmap(QPixmap())
+        job = JOBS.get(v["id"]) if v else None
+        if job and job.get("finished") and not job.get("error"):
+            job = JOBS.pop(v["id"]) and None
+        if v and job is None and can_render(v) and self.run_async and vehicles_modules().needs_render(v):
+            start_render(v, self.run_async)
+            job = JOBS.get(v["id"])
+        if job and not job.get("finished"):
+            self._note(style.note(f"rendering views {job['done']} / {job['total']} …", self))
+            if pm is None:
+                self.picture.setText("Rendering a preview from the library mesh …")
+            self.poll.start()
+        elif job and job.get("error"):
+            self._note(style.span("rendering failed", style.bad_color(self)), job["error"])
+            if pm is None:
+                self.picture.setText(f"Could not render a preview:\n{job['error']}")
+        else:
+            self._note("")
+            if pm is None and v and v.get("stock"):
+                self.picture.setText("Stock CARLA vehicle\n(its model lives inside CARLA; no preview here)")
+            elif pm is None:
+                self.picture.setText("No preview: the car is not downloaded yet.\nIt is installed on its first run.")
+
+    def _note(self, text, tip=""):
+        """Render progress beside the turning controls; the bar shows while there is any."""
+        self.turn_note.setText(text)
+        self.turn_note.setToolTip(tip)
+        self.turn_note.setVisible(bool(text))
+        if text:
+            self.turn_bar.setVisible(True)
+
+    def _poll(self):
+        v = self._vehicle(self.pick)
+        job = JOBS.get(v["id"]) if v else None
+        if not job or job.get("finished"):
+            self.poll.stop()
+            if v:
+                self._fill_plate(v)
+        elif self.turn and len(self.turn[1]) == job["done"]:
+            self._note(style.note(f"rendering views {job['done']} / {job['total']} …", self))
+            return
+        self._refresh_picture()
+
+    def _warm_next(self):
+        """Scale one more rendered frame for the current paint and plate, so turning is smooth."""
+        v = self._vehicle(self.pick)
+        if not v or not self.turn:
+            return
+        for k in self.turn[1]:
+            if self._key(v, k) not in self.pixmaps:
+                self._pixmap(v, k)
+                self.warm.start()
+                return
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._refresh_picture()
 
-    def result_choice(self):
+    def result_choice(self, plate=False):
         ego = None if self.pick == self.own_ego else self.pick
-        return ego, (rgb_text(self.rgb) if self.color_set else None)
+        out = (ego, rgb_text(self.rgb) if self.color_set else None)
+        return out + (self._plate_choice(),) if plate else out
 
 
-def thumbnail(v, rgb, size, dpr=1.0):
+def thumbnail(v, rgb, size, dpr=1.0, plate=None):
     """A QPixmap of the vehicle `size` logical pixels big at pixel ratio `dpr`, or None."""
-    img = preview_image(v, rgb) if v else None
+    img = preview_image(v, rgb, plate) if v else None
     if img is None:
         return None
     pm = QPixmap.fromImage(img).scaled(size * dpr, Qt.AspectRatioMode.KeepAspectRatio,

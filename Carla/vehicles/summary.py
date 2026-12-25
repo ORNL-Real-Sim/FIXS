@@ -134,6 +134,7 @@ def describe(m, bundle):
         "model_file": os.path.normpath(os.path.join(bundle, src["file"])) if src.get("file") else None,
         "model_format": src.get("format"), "model_scale": src.get("scale", 1.0),
         "model_forward": src.get("forward", "+x"), "model_up": src.get("up", "+z"),
+        "model_dedupe": bool(src.get("dedupe_twins")),
         "materials": m.get("materials") or {},
     }
 

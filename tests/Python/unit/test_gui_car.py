@@ -102,6 +102,69 @@ def test_dialog_shows_estimates_and_stock_cars(qapp):
     assert "Stock CARLA vehicle" in dlg.picture.text()
 
 
+def test_dialog_returns_the_plate_only_when_asked(qapp):
+    from gui import carview
+    dlg = carview.CarDialog(VEHICLES, "vehicle.kia.ev6", None, plate={"text": "ab-1", "style": "TN"})
+    assert dlg.result_choice() == (None, None)                     # two values, as before
+    assert dlg.result_choice(plate=True) == (None, None, {"text": "AB-1", "style": "TN"})
+    assert dlg.plate_style_box.currentData() == "TN"
+    dlg.plate_edit.setText("")
+    dlg._plate_changed()
+    assert dlg.result_choice(plate=True)[2] == {"text": None, "style": "TN"}
+    dlg._own_plate()
+    assert dlg.result_choice(plate=True)[2] is None                 # the car's own plate
+    typed = carview.CarDialog(VEHICLES, "vehicle.kia.ev6", None, plate="xy")
+    assert typed.result_choice(True)[2] == {"text": "XY", "style": None}
+
+
+@pytest.fixture
+def box_car(tmp_path, monkeypatch):
+    """The synthetic library car of test_vehicle_summary_preview, rendered with 4 views."""
+    sys.path.insert(0, os.path.dirname(__file__))
+    import test_vehicle_summary_preview as tp
+    monkeypatch.setenv("FIXS_VEHICLE_CACHE", str(tmp_path / "vehicles"))
+    bundle = tmp_path / "vehicles" / "vehicle.acme.box" / "bundle"
+    (bundle / "source").mkdir(parents=True)
+    (bundle / "plate").mkdir()
+    (bundle / "vehicle.yaml").write_text(tp.MANIFEST, encoding="utf-8")
+    tp._glb(bundle / "source" / "model.glb")
+    tp._plate_png(bundle / "plate" / "plate.png")
+    v = tp.summary.vehicle("vehicle.acme.box")
+    tp.preview.render(v)
+    tp.preview.render_turntable(v, frames=4)
+    return v
+
+
+def test_dialog_turns_the_car_and_letters_the_plate(qapp, box_car):
+    from gui import carview
+    dlg = carview.CarDialog([box_car], "vehicle.acme.box", None)
+    dlg.resize(1000, 700)
+    assert dlg.angle.isEnabled() and dlg.angle.maximum() == 3 and dlg.picture.can_turn
+    first = dlg.picture.pixmap().toImage()
+    dlg.picture.turned.emit(1)                                      # a drag step to the right
+    assert dlg.frame == 1 and dlg.angle.value() == 1
+    assert dlg.picture.pixmap().toImage() != first
+    dlg.left_btn.click()
+    dlg.left_btn.click()
+    assert dlg.frame == 3                                           # turning wraps around
+    assert not dlg.plate_edit.isHidden() and not dlg.plate_pic.pixmap().isNull()
+    own = dlg.plate_pic.pixmap().toImage()
+    dlg.plate_edit.setText("FIXS")
+    dlg._plate_changed()
+    lettered = dlg.plate_pic.pixmap().toImage()
+    assert lettered != own
+    dlg.plate_style_box.setCurrentIndex(dlg.plate_style_box.findData("AZ"))
+    assert dlg.plate_pic.pixmap().toImage() != lettered
+    assert dlg.result_choice(plate=True) == (None, None, {"text": "FIXS", "style": "AZ"})
+
+
+def test_dialog_hides_plate_and_turning_for_stock_cars(qapp):
+    from gui import carview
+    dlg = carview.CarDialog(VEHICLES, "vehicle.kia.ev6", None)
+    dlg._select("vehicle.tesla.model3")
+    assert dlg.plate_box.isHidden() and dlg.turn_bar.isHidden() and not dlg.angle.isEnabled()
+
+
 def test_run_tab_passes_the_picked_car(qapp, tmp_path, monkeypatch):
     sys.path.insert(0, os.path.dirname(__file__))
     import test_gui_window as tw
