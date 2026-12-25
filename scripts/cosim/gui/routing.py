@@ -73,6 +73,12 @@ class EgoRoute:
     def summary(self):
         return f"{len(self.edges)} edges, {self.length / 1000:.2f} km"
 
+    def pin_list(self):
+        """The pins in driving order: start, vias, end."""
+        return ([p for p in self.pins if p.get("kind") == "start"]
+                + [p for p in self.pins if p.get("kind") == "via"]
+                + [p for p in self.pins if p.get("kind") == "end"])
+
 
 class RouteNetwork:
     """The drivable part of a SUMO network, for snapping and routing."""
@@ -90,6 +96,7 @@ class RouteNetwork:
             lanes = e.getLanes()
             self.edges[e.getID()] = {"len": e.getLength(), "lanes": len(lanes),
                                      "shape": lanes[len(lanes) // 2].getShape(),
+                                     "name": e.getName() or "", "speed": e.getSpeed(),
                                      "out": []}
         for eid, info in self.edges.items():
             outs = self.net.getEdge(eid).getOutgoing()
@@ -98,13 +105,38 @@ class RouteNetwork:
 
     # ------------------------------------------------------------ geometry
     def has_geo(self):
+        if getattr(self, "_geo_ok", None) is None:
+            self._geo_ok = self._load_proj()
+        return self._geo_ok
+
+    def _load_proj(self):
         try:
-            return bool(self.net.hasGeoProj())
+            if not self.net.hasGeoProj():
+                return False
+            self.net.getGeoProj()
+            return True
+        except Exception:
+            pass
+        # a vertical geoid grid that is not installed fails the whole projection; x/y never need it
+        try:
+            import pyproj
+            import re
+            params = re.sub(r"\+(geoidgrids|geoid_crs|vunits)=\S+", "", self.net._location["projParameter"])
+            self.net._proj = pyproj.Proj(projparams=params)
+            return True
         except Exception:
             return False
 
     def to_lonlat(self, x, y):
         return self.net.convertXY2LonLat(x, y)
+
+    def to_lonlat_arr(self, xy):
+        """(N, 2) lon/lat of (N, 2) network x/y, in one projection call."""
+        import numpy as np
+        a = np.asarray(xy, dtype=float).reshape(-1, 2)
+        ox, oy = self.net.getLocationOffset()
+        lon, lat = self.net.getGeoProj()(a[:, 0] - ox, a[:, 1] - oy, inverse=True)
+        return np.column_stack([lon, lat])
 
     def signals(self):
         """(x, y) of every signalized junction."""
@@ -187,6 +219,28 @@ class RouteNetwork:
             out += leg[1:] if out else leg
         return out
 
+    def drive_time(self, edges):
+        """Seconds to drive `edges` at their speed limits (no stops)."""
+        return sum(self.edges[e]["len"] / max(self.edges[e]["speed"], 1.0)
+                   for e in edges if e in self.edges)
+
+    def label(self, edge):
+        """A road's name for people: its street name, else its edge id."""
+        info = self.edges.get(edge)
+        return (info["name"] if info and info["name"] else None) or f"edge {edge}"
+
+    def point_along(self, edge, frac):
+        """(x, y) at fraction `frac` of `edge`'s length, on its middle lane."""
+        sh = self.edges[edge]["shape"]
+        seg = [math.dist(a, b) for a, b in zip(sh[:-1], sh[1:])]
+        goal = sum(seg) * max(0.0, min(1.0, frac))
+        for (a, b), d in zip(zip(sh[:-1], sh[1:]), seg):
+            if goal <= d and d > 0:
+                t = goal / d
+                return float(a[0] + (b[0] - a[0]) * t), float(a[1] + (b[1] - a[1]) * t)
+            goal -= d
+        return float(sh[-1][0]), float(sh[-1][1])
+
     def length(self, edges):
         return sum(self.edges[e]["len"] for e in edges if e in self.edges)
 
@@ -263,3 +317,95 @@ class RouteNetwork:
             raise RouteError("no drivable path between those points")
         lane, points = self.route_points(edges)
         return EgoRoute(map_name, edges, points, order, self.length(edges), lane)
+
+    def pins_for(self, edges, max_vias=80):
+        """Pins whose routed path reproduces `edges` (unknown edges dropped): a start and an
+        end, plus a via wherever the shortest path would leave the given one.
+        Returns (pins, exact)."""
+        known = [e for e in edges if e in self.edges]
+        if not known:
+            return [], False
+        keep = [0, len(known) - 1] if len(known) > 1 else [0, 0]
+        exact = False
+        for _ in range(max_vias + 1):
+            added = False
+            for a, b in zip(keep[:-1], keep[1:]):
+                want = known[a:b + 1]
+                got = self.shortest(known[a], known[b])
+                if got == want:
+                    continue
+                if b - a < 2:
+                    continue                           # adjacent but unconnected: nothing to pin
+                j = next((i for i in range(1, min(len(got or []), len(want)))
+                          if got[i] != want[i]), None) if got else None
+                cut = a + (j if j else (b - a) // 2)
+                cut = min(max(cut, a + 1), b - 1)
+                keep.insert(keep.index(b), cut)
+                added = True
+                break
+            if not added:
+                exact = self.route([known[i] for i in keep]) == known
+                break
+        if len(keep) - 2 > max_vias:
+            exact = False
+        pins = []
+        for n, i in enumerate(keep):
+            kind = "start" if n == 0 else "end" if n == len(keep) - 1 else "via"
+            x, y = self.point_along(known[i], {"start": 0.15, "via": 0.5, "end": 0.85}[kind])
+            pins.append({"kind": kind, "edge": known[i], "x": round(x, 2), "y": round(y, 2)})
+        return pins, exact
+
+    def route_like(self, map_name, edges):
+        """EgoRoute that follows `edges` as closely as pins allow (see pins_for)."""
+        pins, _exact = self.pins_for(edges)
+        if len(pins) < 2:
+            raise RouteError("none of that route's roads are on this map")
+        return self.make_route(map_name, pins)
+
+
+def app_route(app_path, net_path=None):
+    """The ego's edges in an app's ego.rou.xml (vehicle 'ego', else the first vehicle),
+    or None. `app_path` is the app's folder or the route file itself. A route that names
+    one of the map's routes without edges is looked up in the route files beside
+    `net_path`."""
+    import glob
+    import xml.etree.ElementTree as ET
+    if not app_path:
+        return None
+    path = os.path.join(app_path, "ego.rou.xml") if os.path.isdir(app_path) else app_path
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    vehicles = root.findall(".//vehicle")
+    veh = next((v for v in vehicles if v.get("id") == "ego"), vehicles[0] if vehicles else None)
+    if veh is None:
+        return None
+    inline = veh.find("route")
+    if inline is not None:
+        edges = inline.get("edges", "")
+    else:
+        rid = veh.get("route")
+        ref = next((r for r in root.iter("route") if r.get("id") == rid), None) if rid else None
+        edges = ref.get("edges", "") if ref is not None else ""
+        if not edges.strip() and rid and net_path:
+            folder = os.path.dirname(net_path)
+            for rou in sorted(glob.glob(os.path.join(folder, "**", "*.rou.xml"), recursive=True)):
+                edges = _route_in_file(rou, rid)
+                if edges:
+                    break
+    edges = (edges or "").split()
+    return edges or None
+
+
+def _route_in_file(path, rid):
+    import xml.etree.ElementTree as ET
+    try:
+        for _ev, el in ET.iterparse(path):
+            if el.tag == "route" and el.get("id") == rid and el.get("edges"):
+                return el.get("edges")
+            if el.tag in ("vehicle", "trip", "flow", "person"):
+                el.clear()
+    except (OSError, ET.ParseError):
+        pass
+    return None

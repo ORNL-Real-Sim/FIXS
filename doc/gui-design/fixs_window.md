@@ -16,10 +16,24 @@ open the window.
 
 ## The Run tab
 
-The Run tab lists what a run is made of, one row each: setup, application, scenario,
-**car**, **track**, driver and simulators. The rows read the scenario yaml, so they
-show what the run will actually do. Engine, app arguments and options sit under
-**Advanced**.
+The top bar picks the **setup** (a combo; **All setups** shows the full list beside
+the form, and the window remembers that choice) and holds **Run** / **Stop**. Below
+it, two cards show the **car** and the **track**, then one row each for the
+application, scenario, driver, simulators and the machine's **CARLA**. The rows read
+the scenario yaml, so they show what the run will actually do. Options, the bridge
+engine, app arguments and the command sit under **Options and command**. The log
+takes the lower part of the tab and grows when a run starts.
+
+The tabs stay in step: coming back to the Run tab re-reads the scenario yaml, and
+a CARLA change saved in the Machine tab (or made to `~/.fixs/carla.json` outside
+the window) re-reads the machine, so the header, the CARLA row and what is
+installed in CARLA follow it. The Machine tab keeps a folder per CARLA mode, so
+switching between a source build and a packaged release loses neither path, and it
+says when the form differs from what the machine uses until it is saved.
+
+**Look.** `gui/style.py` holds one base font (10 pt) and theme-aware colours.
+Secondary text is muted by colour, never shrunk, and text wraps or elides with a
+tooltip instead of being cut. `test_gui_style.py` checks the rules.
 
 **Car.** The row shows the ego car the scenario drives, with a picture and its
 paint. **Change car…** opens the car picker:

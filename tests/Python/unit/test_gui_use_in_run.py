@@ -29,3 +29,14 @@ def test_saved_yaml_is_selected_and_the_run_tab_shown(qapp, tmp_path):
 def qapp():
     from PySide6.QtWidgets import QApplication
     return QApplication.instance() or QApplication([])
+
+
+def test_a_save_in_the_scenario_tab_refreshes_the_run_tab(qapp, monkeypatch):
+    from gui import app as gui_app
+    win = gui_app.MainWindow(engine="run_cosim.py", backend=tw.FakeBackend())
+    tw._pump(qapp, lambda: win.run_tab.setups)
+    seen = []
+    monkeypatch.setattr(win.run_tab, "_refresh_loadout", lambda: seen.append(1))
+    win.scenario_tab.canvas.saved.emit("C:/fixs/apps/mlk/scen_a.yaml")
+    assert seen
+    win.close()

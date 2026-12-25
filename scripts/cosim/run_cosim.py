@@ -3487,6 +3487,55 @@ def map_view_files(name, title=None):
             "place": place, "center": _net_center(nets[0]) if nets else None}
 
 
+def fetch_map(name, repo=None, tag_prefix=None):
+    """--fetch-map: download map `name`'s bundle from the library and unpack it into the
+    map cache, so --list maps reports its net and xodr. No CARLA import. Returns the exit
+    code."""
+    import threading
+    import import_map
+    repo, _prefix = import_map.resolve_map_source(repo, tag_prefix)
+    catalog = import_map.fetch_catalog(repo)
+    ent = import_map.catalog_entry(catalog, name)
+    if not ent or not ent.get("release"):
+        print(f"[cosim] '{name}' is not in the map library ({repo})"
+              + ("." if catalog else f"; the library list could not be read either.\n"
+                                     f"        {import_map.GH_HOWTO}"), file=sys.stderr)
+        return 2
+    target = ent.get("map_name") or name
+    print(f"[cosim] fetching the road files of '{target}' (release {ent['release']}) ...")
+    cache = os.path.join(os.environ.get("FIXS_MAP_CACHE")
+                         or os.path.join(os.path.dirname(env.CONFIG_PATH), "maps"), target)
+    done = threading.Event()
+
+    def progress():
+        while not done.wait(3.0):
+            size = sum(os.path.getsize(os.path.join(r, f)) for r, _d, fs in os.walk(cache)
+                       for f in fs if os.path.isfile(os.path.join(r, f)))
+            print(f"[cosim]   {size / 1e6:.0f} MB in the cache so far", flush=True)
+    threading.Thread(target=progress, daemon=True).start()
+    try:
+        bundle = import_map.download_release_zip(repo, ent["release"], cache_name=target,
+                                                 asset=ent.get("asset"))
+        if str(bundle).lower().endswith(".zip"):
+            import_map.open_bundle(bundle, cache_name=target)
+    except SystemExit as exc:
+        print(f"[cosim] could not fetch '{target}': {exc.code}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"[cosim] could not fetch '{target}': {exc}", file=sys.stderr)
+        return 1
+    finally:
+        done.set()
+    files = map_view_files(target, ent.get("title"))
+    if not files["net"] and not files["xodr"]:
+        print(f"[cosim] '{target}' was downloaded, but its bundle has no SUMO network or "
+              f"OpenDRIVE file to show.", file=sys.stderr)
+        return 1
+    print(f"[cosim] '{target}' is ready: "
+          + ", ".join(os.path.basename(f) for f in (files["net"], files["xodr"]) if f))
+    return 0
+
+
 def _net_center(net_xml):
     """[lon, lat] of a SUMO net's middle, from its <location>, or None."""
     import re
@@ -5048,6 +5097,10 @@ def build_parser():
                          "live and dead, their ports and children, who holds the default "
                          "ports), the declared apps, the maps on this machine, or the "
                          "saved run setups")
+    ap.add_argument("--fetch-map", default=None, metavar="NAME",
+                    help="download map NAME's road files (SUMO network, OpenDRIVE) from "
+                         "the map library into the map cache and exit; does not import it "
+                         "into CARLA")
     ap.add_argument("--slot", type=_slot_arg, default=None, metavar="auto|N",
                     help="run on another port block, for co-sims side by side (e.g. "
                          "several agents). Without it a run uses the scenario yaml's own "
@@ -5313,6 +5366,8 @@ def main():
     # before the env is set up, which is when a front end first asks.
     if args.list:
         return print_listing(args.list, as_json=args.json)
+    if args.fetch_map:
+        return fetch_map(args.fetch_map, args.repo, args.tag_prefix)
 
     # --setup and --import-map hand the rest of the work to the module that owns it
     # and stop. Dispatched in-process rather than by spawning `python <sibling>.py`:
