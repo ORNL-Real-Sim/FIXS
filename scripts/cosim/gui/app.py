@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (QApplication,  # noqa: E402
                                QRadioButton, QSplitter, QTabWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import carview, core  # noqa: E402
+from . import carview, core, style  # noqa: E402
 
 NEW_RUN = "__new__"
 BROWSE = "__browse__"
@@ -1150,7 +1150,9 @@ class MainWindow(QMainWindow):
 def main(engine=None, backend=None):
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("FIXS")
+    style.apply(app)
     win = MainWindow(engine=engine, backend=backend)
-    win.resize(1280, 860)
+    avail = app.primaryScreen().availableGeometry()
+    win.resize(min(1280, int(avail.width() * 0.92)), min(880, int(avail.height() * 0.9)))
     win.show()
     return app.exec()
