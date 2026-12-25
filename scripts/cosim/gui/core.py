@@ -112,6 +112,10 @@ def list_maps(**kw):
     return query(["--list", "maps"], **kw)
 
 
+def list_vehicles(**kw):
+    return query(["--list", "vehicles"], **kw)
+
+
 def version(**kw):
     return query(["--version"], **kw)
 
@@ -137,7 +141,7 @@ class RunRequest:
 
     def __init__(self, setup=None, app=None, map=None, config=None, sumo_gui=None,
                  sumo_only=False, engine=None, fast=False, app_args=None, log=False,
-                 extra=()):
+                 ego=None, ego_color=None, extra=()):
         self.setup = setup
         self.app = app
         self.map = map
@@ -148,6 +152,8 @@ class RunRequest:
         self.fast = fast
         self.app_args = app_args
         self.log = log
+        self.ego = ego
+        self.ego_color = ego_color
         self.extra = list(extra)
 
     def args(self):
@@ -172,7 +178,100 @@ class RunRequest:
             a += ["--app-args", self.app_args]
         if self.log:
             a.append("--log")
+        if self.ego:
+            a += ["--ego", self.ego]
+        if self.ego_color:
+            a += ["--ego-color", self.ego_color]
         return a + self.extra
+
+
+# --------------------------------------------------------------------------- #
+# The scenario yaml, as the Run tab describes it
+# --------------------------------------------------------------------------- #
+def scenario_summary(path):
+    """What the Run tab says about a scenario yaml: its ego car and paint, who drives the
+    ego, and which simulators it links. {} when there is no file yet."""
+    if not path or not os.path.isfile(path):
+        return {}
+    import yaml
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            doc = yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        return {"error": str(exc)}
+    sim, carla, cm = (doc.get(k) or {} for k in ("SimulationSetup", "CarlaSetup", "CarMakerSetup"))
+    ego, xil = doc.get("EgoSetup") or {}, doc.get("XilSetup") or {}
+    has_carla = bool(carla.get("EnableCosimulation"))
+    color = carla.get("EgoColor")
+    if isinstance(color, (list, tuple)):
+        color = ",".join(str(int(c)) for c in color)
+    dyn = str(ego.get("Dynamics") or "").lower()
+    act = str(ego.get("ActuationSource") or "").lower()
+    if cm.get("EnableCosimulation"):
+        driver = "CarMaker drives the ego" + (" (Simulink)" if cm.get("EnableEgoSimulink") else "")
+    elif has_carla and dyn == "virenv":
+        ctl = str(ego.get("Controller") or "").split()[0:1]
+        driver = {"user": "your controller" + (f": {os.path.basename(ctl[0])}" if ctl else ""),
+                  "fixs": "FIXS's route-following driver"}.get(act, "CARLA's Traffic Manager")
+    else:
+        driver = f"{sim.get('SelectedTrafficSimulator') or 'SUMO'} drives the ego"
+    sims = [str(sim.get("SelectedTrafficSimulator") or "SUMO")]
+    if has_carla:
+        sims.append("CARLA")
+    if cm.get("EnableCosimulation"):
+        sims.append("CarMaker")
+    if xil.get("EnableXil"):
+        sims.append("XIL")
+    owner = ("CarMaker" if cm.get("EnableCosimulation") else
+             "CARLA" if has_carla and dyn == "virenv" else sims[0])
+    return {"has_carla": has_carla,
+            "ego_blueprint": (carla.get("EgoBlueprint") or None) if has_carla else None,
+            "ego_color": str(color) if color else None,
+            "driver": driver, "simulators": sims, "ego_owner": owner,
+            "summary": " + ".join(sims) + f"  ·  ego physics in {owner}"
+                       + ("" if xil.get("EnableXil") else "  ·  no XIL")}
+
+
+# --------------------------------------------------------------------------- #
+# Choices the window keeps per scenario (the car and its paint)
+# --------------------------------------------------------------------------- #
+def gui_state_path():
+    return os.path.join(os.path.expanduser("~"), ".fixs", "gui_state.json")
+
+
+def load_gui_state():
+    try:
+        with open(gui_state_path(), encoding="utf-8") as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_gui_state(doc):
+    path = gui_state_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=1)
+    os.replace(tmp, path)
+
+
+def car_choice(config, state=None):
+    """{"ego": id or None, "ego_color": "R,G,B" or None} picked in the window for `config`."""
+    return dict((state if state is not None else load_gui_state()).get("cars", {}).get(
+        os.path.normcase(os.path.abspath(config)) if config else "", {}))
+
+
+def set_car_choice(config, ego, ego_color):
+    doc = load_gui_state()
+    cars = doc.setdefault("cars", {})
+    key = os.path.normcase(os.path.abspath(config)) if config else ""
+    if ego or ego_color:
+        cars[key] = {"ego": ego, "ego_color": ego_color}
+    else:
+        cars.pop(key, None)
+    save_gui_state(doc)
 
 
 # --------------------------------------------------------------------------- #
