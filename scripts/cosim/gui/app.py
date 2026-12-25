@@ -793,6 +793,19 @@ class RunTab(QWidget):
         data = self.config_box.currentData()
         return None if data == BROWSE else data
 
+    def use_config(self, path):
+        """Run `path` (a yaml saved in the Scenario tab): select it and show the Run tab."""
+        path = os.path.normpath(path)
+        i = next((j for j in range(self.config_box.count())
+                  if self.config_box.itemData(j) not in (None, BROWSE)
+                  and os.path.normcase(os.path.normpath(self.config_box.itemData(j)))
+                  == os.path.normcase(path)), -1)
+        if i < 0:
+            self.config_box.insertItem(self.config_box.count() - 1, os.path.basename(path), path)
+            i = self.config_box.count() - 2
+        self.config_box.setCurrentIndex(i)
+        self.win.tabs.setCurrentWidget(self)
+
     def request(self):
         """The form as a RunRequest. With a saved setup open, only what differs
         from it is passed - so an untouched setup runs as `--profile NAME` and
@@ -1133,51 +1146,34 @@ class RunTab(QWidget):
 # Scenario tab
 # --------------------------------------------------------------------------- #
 class ScenarioTab(QWidget):
-    """The scenario yaml the Run tab points at. The editor from #121 / #142 moves
-    in here; until then this opens the file in the system's editor."""
+    """The scenario yaml the Run tab points at, as an editable board (#142)."""
+    useInRun = Signal(str)               # a saved yaml the Run tab should run
 
     def __init__(self, win):
         super().__init__()
+        from .scenario_canvas import ScenarioCanvas
+        self.win = win
         self.path = ""
-        intro = QLabel(
-            "<b>Scenario editor - coming next.</b><br>"
-            "The form-based editor for the scenario yaml (SimulationSetup, "
-            "ApplicationSetup, XilSetup, CarlaSetup ...) will live in this tab "
-            "(FIXS issue #142). Until then, open the yaml the Run tab points at in "
-            "your editor. A run re-reads it, so saved edits apply to the next run.")
-        intro.setWordWrap(True)
-        self.label = QLabel()
-        self.label.setFont(_mono())
-        self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.label.setWordWrap(True)
-        self.open_btn = QPushButton("Open in editor")
-        self.open_btn.clicked.connect(lambda: _open_path(self.path))
-        self.folder_btn = QPushButton("Show folder")
-        self.folder_btn.clicked.connect(lambda: _open_path(os.path.dirname(self.path)))
-        row = QHBoxLayout()
-        row.addWidget(self.open_btn)
-        row.addWidget(self.folder_btn)
-        row.addStretch(1)
+        self.canvas = ScenarioCanvas(self)
+        self.canvas.useInRun.connect(self.useInRun)
+        self.canvas.saved.connect(lambda _path: win.run_tab.refresh())
         lay = QVBoxLayout(self)
-        lay.addWidget(intro)
-        lay.addSpacing(12)
-        lay.addWidget(QLabel("Scenario yaml of the current Run setup:"))
-        lay.addWidget(self.label)
-        lay.addLayout(row)
-        lay.addStretch(1)
-        self.show_path("")
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.canvas)
 
     def show_path(self, path):
+        if path == self.path and self.canvas.model is not None:
+            return
+        if not self.canvas.confirm_discard():
+            return
         self.path = path
-        exists = bool(path) and os.path.isfile(path)
         if not path:
-            self.label.setText("(automatic - the run generates one for the map)")
-        elif exists:
-            self.label.setText(path)
+            self.canvas.show_empty("The Run tab is on an automatic scenario: the run "
+                                   "generates its yaml for the map.")
+        elif not os.path.isfile(path):
+            self.canvas.show_empty(f"{path}<br>is not created yet: the first run stages it.")
         else:
-            self.label.setText(f"{path}\n(not created yet - the first run stages it)")
-        self.open_btn.setEnabled(exists)
-        self.folder_btn.setEnabled(bool(path) and os.path.isdir(os.path.dirname(path)))
+            self.canvas.load(path)
 
 
 # --------------------------------------------------------------------------- #
@@ -1697,6 +1693,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.scenario_tab, "Scenario")
         self.tabs.addTab(self.machine_tab, "Machine")
         self.run_tab.configChanged.connect(self.scenario_tab.show_path)
+        self.scenario_tab.useInRun.connect(self.run_tab.use_config)
         self.machineChanged.connect(lambda: self.run_tab.reload(select=self.run_tab._current_setup()))
         # Coming back to the Run tab re-reads what the other tabs may have changed.
         self.tabs.currentChanged.connect(self._tab_shown)
