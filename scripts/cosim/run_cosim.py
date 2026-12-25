@@ -3454,7 +3454,7 @@ def ego_route_for_run(path, app, map_name):
               f"'{map_name}'; the app drives its own route.")
         return None
     if not app or not app.get("custom_route"):
-        print(f"[cosim] WARNING: {'this run has no app' if not app else repr(app['id']) + ' does not declare custom_route'}"
+        print(f"[cosim] WARNING: {'this run has no app' if not app else repr(app['id']) + ' has no ego.rou.xml and does not declare custom_route'}"
               f", so nothing can drive the custom ego route; the scenario's own route is used.")
         return None
     os.environ["COSIM_EGO_ROUTE"] = path

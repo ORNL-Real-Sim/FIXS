@@ -443,6 +443,26 @@ def _redirect_outputs(sumocfg, out_dir, wanted=None):
 _RUN_SETTINGS = ('end',)
 
 
+def _with_custom_route(ego):
+    """`ego` with its route replaced by the one drawn in the FIXS window, when run_cosim
+    passes one (COSIM_EGO_ROUTE, a route json with "edges"). The app is not involved."""
+    path = os.environ.get("COSIM_EGO_ROUTE")
+    if not ego or not path:
+        return ego
+    try:
+        with open(path, encoding="utf-8") as f:
+            edges = [str(e) for e in json.load(f)["edges"]]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"[fixs] custom ego route {path} unreadable ({exc}); the app's own route is used.")
+        return ego
+    if not edges:
+        return ego
+    out = {k: v for k, v in ego.items() if k not in ("route_from", "route_edges", "repeat")}
+    out["route_edges"] = " ".join(edges)
+    print(f"[fixs] ego route: the custom route from the FIXS window ({len(edges)} edges)")
+    return out
+
+
 def scenario(sumocfg, out_dir, *, ego=None, vtypes=None, outputs=None,
              **options):
     """(path, path) -> Scenario -- this run's SUMO inputs, ready to start.
@@ -487,7 +507,7 @@ def scenario(sumocfg, out_dir, *, ego=None, vtypes=None, outputs=None,
     ego_options = {k: v for k, v in options.items() if k not in _RUN_SETTINGS}
     if ego and not isinstance(ego, dict):
         ego = ego_from_file(ego)
-    ego = {**(ego or {}), **ego_options}
+    ego = _with_custom_route({**(ego or {}), **ego_options})
     ego_id = ego.get("ego_id", ego_module.DEFAULT_EGO_ID)
 
     types_src = types_copy = None
