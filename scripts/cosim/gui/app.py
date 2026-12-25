@@ -869,7 +869,8 @@ class RunTab(QWidget):
         saved = core.car_choice(cfg) if cfg else {}
         b = self.baseline or {}
         self.car = {"ego": saved.get("ego") if saved else b.get("ego"),
-                    "ego_color": saved.get("ego_color") if saved else b.get("ego_color")}
+                    "ego_color": saved.get("ego_color") if saved else b.get("ego_color"),
+                    "plate": saved.get("plate")}
         own = self.scen.get("ego_blueprint")
         if not cfg:
             self.car_text.setText(style.note("The scenario is generated for the map on the first run.", self))
@@ -890,13 +891,18 @@ class RunTab(QWidget):
                     else "<br>" + style.note("chosen here, instead of the scenario's own", self))
             self.car_text.setText(
                 f"<b>{v.get('title') or v['id']}</b>{mark}<br>{carview.subtitle(v)}<br>"
-                f"Paint: {swatch}{paint or 'default'}")
-            img = carview.preview_image(v, carview.parse_rgb(paint)) if v else None
+                f"Paint: {swatch}{paint or 'default'}" + self._plate_line())
+            img = carview.preview_image(v, carview.parse_rgb(paint), plate=self.car.get("plate")) if v else None
             if img is not None:
                 self.car_thumb.set_image(img)
+            elif v.get("stock"):
+                self.car_thumb.set_message("stock CARLA car - no preview")
+            elif carview.can_render(v):
+                self.car_thumb.set_message("Drawing the car from the library model …")
+                carview.start_render(v, self.win.run_async)
+                QTimer.singleShot(1500, self._refresh_car_soon)
             else:
-                self.car_thumb.set_message("stock CARLA car - no preview" if v.get("stock")
-                                           else "no preview yet")
+                self.car_thumb.set_message("no preview: the car is downloaded on its first run")
         self.car_btn.setEnabled(bool(own) and not self.runner.running)
         self._refresh_track(cfg)
         self.driver_text.setText(self.scen.get("driver") or style.note("-", self))
@@ -1010,18 +1016,31 @@ class RunTab(QWidget):
         self.route_path = path
         self._changed()
 
+    def _plate_line(self):
+        plate = self.car.get("plate") or {}
+        if not plate:
+            return ""
+        text = plate.get("text") or ("FIXS 01" if plate.get("style") else "own letters")
+        style_name = {"generic": "plain", None: "the car's own design"}.get(plate.get("style"), plate.get("style"))
+        return f"<br>Plate: {text} ({style_name}) " + style.note("- shown here only", self)
+
+    def _refresh_car_soon(self):
+        """Look again for a picture that was being drawn."""
+        if not self._loading and self.car_thumb._image is None:
+            self._refresh_loadout()
+
     def _pick_car(self):
         own = self.scen.get("ego_blueprint")
         if not own:
             return
         dlg = carview.CarDialog(self.vehicles, own, self.scen.get("ego_color"),
-                                ego=self.car["ego"], color=self.car["ego_color"],
+                                ego=self.car["ego"], color=self.car["ego_color"], plate=self.car.get("plate"),
                                 scenario_owner=self.scen.get("ego_owner"),
                                 run_async=self.win.run_async, parent=self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        ego, color = dlg.result_choice()
-        core.set_car_choice(self._config(), ego, color)
+        ego, color, plate = dlg.result_choice(plate=True)
+        core.set_car_choice(self._config(), ego, color, plate)
         self._changed()
 
     # ------------------------------------------------------------------ running

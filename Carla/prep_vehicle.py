@@ -182,7 +182,9 @@ def pack(bundle, out_zip, include_source=False):
     from vehicles import preview, summary
     v = summary.from_bundle(bundle)
     if preview.can_render(v):            # a rig-only release still gets a picture for the FIXS window
-        preview.render(v, out_dir=os.path.join(bundle, "preview"))
+        scene = preview.load_scene(v)
+        preview.render(v, out_dir=os.path.join(bundle, "preview"), scene=scene)
+        preview.render_turntable(v, out_dir=os.path.join(bundle, "preview"), scene=scene)
     if os.path.isdir(os.path.join(bundle, "preview")):
         roots.append("preview")
     plate = (m["materials"].get("plate") or {}).get("texture")
