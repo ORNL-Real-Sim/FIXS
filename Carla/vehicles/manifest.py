@@ -23,6 +23,7 @@ SCHEMA = 1
 MANIFEST_NAME = "vehicle.yaml"
 RIG_DIR = "rig"
 RIG_FBX = "rig/vehicle.fbx"
+RIG_PLATE_FBX = "rig/plate.fbx"   # the licence plate as a static mesh, when the bundle declares one
 RIG_MATERIALS = "rig/materials.json"
 RIG_TEXTURES = "rig/textures"
 RIG_REPORT = "rig/prep_report.json"

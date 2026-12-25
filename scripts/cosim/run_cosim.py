@@ -2574,9 +2574,10 @@ def _ensure_ego_vehicle(args, cfg, config_yaml):
         return
     if not config_yaml or not os.path.isfile(config_yaml) or not scenario_has_carla(config_yaml):
         return
-    bp_id = (get_yaml_scalar(config_yaml, "CarlaSetup", "EgoBlueprint") or "").strip("'\"")
-    if not bp_id:
+    own = yaml_ego_blueprint(config_yaml)
+    if not own:
         return
+    bp_id = getattr(args, "ego", None) or own
     if CARLA_DIR not in sys.path:
         sys.path.insert(0, CARLA_DIR)        # import_vehicle and vehicles/ live in Carla/
     import import_vehicle
@@ -3136,7 +3137,8 @@ def derived_from_yaml(config_yaml, staged, args=None):
                 # describing them have nothing to describe.
                 "sumo_only": bool(getattr(args, "sumo_only", False)),
                 "carla_tick": getattr(args, "carla_tick", None),
-                "realtime": None}
+                "realtime": None,
+                "ego_yaml": None}
     host, port = read_carla_endpoint(config_yaml)
     # An EXPLICIT EnablePythonBackend wins over the app's declaration: the
     # declaration exists because a hand-written yaml usually omits the key and
@@ -3157,7 +3159,108 @@ def derived_from_yaml(config_yaml, staged, args=None):
             # will actually run instead of a number the setup remembered.
             "carla_tick": _yaml_float(config_yaml, "CarlaSetup", "CarlaTimeStep", 0.0)
                           or FIXS_FEED_S,
-            "realtime": read_realtime_pacing(config_yaml)}
+            "realtime": read_realtime_pacing(config_yaml),
+            "ego_yaml": yaml_ego_blueprint(config_yaml)}
+
+
+def yaml_ego_blueprint(config_yaml):
+    """The scenario's CarlaSetup.EgoBlueprint, or None if it has no CARLA or no ego."""
+    if not config_yaml or not os.path.isfile(config_yaml) or not scenario_has_carla(config_yaml):
+        return None
+    return (get_yaml_scalar(config_yaml, "CarlaSetup", "EgoBlueprint") or "").strip("'\"") or None
+
+
+def _vehicles_module():
+    if CARLA_DIR not in sys.path:
+        sys.path.insert(0, CARLA_DIR)        # vehicles/ and import_vehicle live in Carla/
+    from vehicles import catalog as vcat
+    return vcat
+
+
+def resolve_ego(name):
+    """A full blueprint id for `name`: as given, else the library vehicle whose model it names."""
+    if not name or name.startswith("vehicle."):
+        return name
+    vcat = _vehicles_module()
+    ent = vcat.entry(vcat.fetch_catalog(vcat.resolve_repo())[0], name)
+    return ent["id"] if ent else vcat.resolve_id(name)
+
+
+def parse_ego_color(text):
+    """--ego-color as CARLA's "R,G,B" string; exits on anything else."""
+    parts = [p.strip() for p in str(text).replace(" ", ",").split(",") if p.strip()]
+    if len(parts) != 3 or not all(p.isdigit() and int(p) <= 255 for p in parts):
+        sys.exit(f"[cosim] --ego-color must be R,G,B with integers 0-255, not {text!r}")
+    return ",".join(str(int(p)) for p in parts)
+
+
+# CarlaSetup.EgoPlate styles (Carla/vehicles/preview.PLATE_STYLES); "own" is the car's design.
+EGO_PLATE_STYLES = ("own", "generic", "IL", "TN", "CA", "VA", "GA", "AZ")
+
+
+def parse_ego_plate(text, style=None, saved=None):
+    """--ego-plate / --ego-plate-style as the setup's {"text", "style"}, or None to clear it.
+
+    Either flag alone keeps the other half of the `saved` plate; an empty text clears it."""
+    if style is not None and style not in EGO_PLATE_STYLES:
+        sys.exit(f"[cosim] --ego-plate-style must be one of {', '.join(EGO_PLATE_STYLES)}, not {style!r}")
+    if text is not None and not str(text).strip():
+        return None
+    if text is None and not saved:
+        sys.exit("[cosim] --ego-plate-style needs --ego-plate TEXT (no plate is saved to restyle)")
+    text = str(text).strip() if text is not None else saved.get("text")
+    style = (saved or {}).get("style") if style is None else style
+    style = None if style == "own" else style
+    return {"text": text or None, "style": style} if (text or style) else None
+
+
+# Stock cars offered in the vehicle menu besides the library's; any other blueprint can be typed.
+STOCK_EGO_PICKS = ("vehicle.tesla.model3", "vehicle.lincoln.mkz_2020", "vehicle.toyota.prius")
+
+
+def edit_ego(current, own, cfg, ask=None):
+    """Pick the ego vehicle: the scenario's own, a library vehicle, a stock car, or a typed id.
+
+    Returns the blueprint to use instead of the scenario's, or None to keep the scenario's."""
+    vcat = _vehicles_module()
+    import import_vehicle
+    ask = ask or _ask
+    vehicles, where = vcat.fetch_catalog(vcat.resolve_repo())
+    titles = {v["id"]: v["title"] for v in vehicles}
+    root, mode = (cfg or {}).get("carla_root"), (cfg or {}).get("mode")
+
+    def note(bp):
+        if bp in vcat.STOCK_IDS:
+            return "stock CARLA"
+        if root and mode in ("source", "packaged"):
+            if import_vehicle.install_state(bp, root, mode) == "installed":
+                return "installed in this CARLA"
+        return "library; installed on its first run" if bp in titles else "not stock, not in the library"
+
+    options = [own] + [v for v in titles if v != own] + [s for s in STOCK_EGO_PICKS if s != own]
+    now = current or own
+    print("[cosim] Ego vehicle (the car CARLA drives as the ego):")
+    for i, bp in enumerate(options, 1):
+        tag = "  <- current" if bp == now else ""
+        own_tag = ", the scenario's own" if bp == own else ""
+        title = f"  {titles[bp]}" if bp in titles else ""
+        print(f"   {i}) {bp:<28}({note(bp)}{own_tag}){title}{tag}")
+    if where is None:
+        print("[cosim]   (the vehicle library could not be read, so only these are listed)")
+    ans = ask(f"[cosim] Which? [1-{len(options)}, or type a blueprint id; Enter = keep {now}]: ",
+              "").strip()
+    if not ans:
+        pick = now
+    elif ans.isdigit() and 1 <= int(ans) <= len(options):
+        pick = options[int(ans) - 1]
+    else:
+        ent = vcat.entry(vehicles, ans)
+        pick = ent["id"] if ent else ans
+        if pick not in vcat.STOCK_IDS and not ent:
+            print(f"[cosim] note: {pick} is neither stock CARLA nor in the library; "
+                  f"the run stops if this CARLA does not have it.")
+    print(f"[cosim] ego vehicle: {pick}")
+    return None if pick == own else pick
 
 
 def edit_engine(config_yaml, current):
@@ -3305,6 +3408,17 @@ def _apply_cli(rec, args):
         rec["config_scope"] = "map"
     if args.engine is not None:
         rec["engine"] = args.engine
+    if getattr(args, "ego", None):
+        rec["ego"] = resolve_ego(args.ego)
+    if getattr(args, "ego_color", None):
+        rec["ego_color"] = parse_ego_color(args.ego_color)
+    if getattr(args, "ego_plate", None) is not None or getattr(args, "ego_plate_style", None):
+        plate = parse_ego_plate(getattr(args, "ego_plate", None), getattr(args, "ego_plate_style", None),
+                                rec.get("ego_plate"))
+        if plate:
+            rec["ego_plate"] = plate
+        else:
+            rec.pop("ego_plate", None)
     # --sumo-gui / --no-sumo-gui is NOT overlaid: it overrides this run only, and
     # _rec_to_args puts it back on args afterwards. Persisting it here was a real
     # bug rather than a style choice - the one-click launchers passed --sumo-gui on
@@ -3870,7 +3984,23 @@ def fingerprint(cfg, host, port):
             "carla_root": (cfg or {}).get("carla_root"),
             "ue4_root": (cfg or {}).get("ue4_root"),
             "carla_host": host, "carla_port": port,
-            "carla_local": _is_local_host(host)}
+            "carla_local": _is_local_host(host),
+            "carla_known": _carla_known(cfg)}
+
+
+def _carla_known(cfg):
+    """Folders for each CARLA mode: carla.json's history first, then what is found on disk."""
+    known = dict((cfg or {}).get("known") or {})
+    env._remember(known, cfg or {})
+    try:
+        found = env.find_carla_installs()
+    except Exception:
+        found = {}
+    if "packaged" not in known and found.get("packaged"):
+        known["packaged"] = {"carla_root": found["packaged"][0]}
+    if "source" not in known and found.get("source"):
+        known["source"] = {k: v for k, v in found["source"][0].items() if v}
+    return known
 
 
 def print_fingerprint(cfg, host, port):
@@ -3936,7 +4066,8 @@ def _listing(what):
         return {"path": run_profile.profiles_path(), "last": doc.get("last"),
                 "setups": [dict({k: rec.get(k) for k in
                                  ("app", "map", "map_origin", "config", "config_scope",
-                                  "sumo_gui", "engine", "updated", "partial")},
+                                  "sumo_gui", "engine", "ego", "ego_color", "ego_plate", "updated",
+                                  "partial")},
                                 name=name, summary=run_profile.summarize(rec))
                            for name in run_profile.order(doc)
                            for rec in [doc["setups"][name]]]}
@@ -3982,6 +4113,12 @@ def _listing(what):
                        location=ent.get("location"))
         return {"carla_mode": mode,
                 "maps": [by_name[n] for n in sorted(by_name, key=str.lower)]}
+    if what == "vehicles":
+        _vehicles_module()
+        from vehicles import summary as vsum
+        cfg = env.load_config() or {}
+        return vsum.listing(cfg.get("carla_root"), cfg.get("mode"),
+                            stock_picks=STOCK_EGO_PICKS)
     raise ValueError(what)
 
 
@@ -4217,6 +4354,9 @@ def _edit_slots(slots, rec, ctx, cfg, apps, catalog, repo, tag_prefix, args=None
                 # today, so no manifest changes meaning.
                 if app["defaults"].get("engine") is not None:
                     rec["engine"] = app["defaults"]["engine"]
+                rec.pop("ego", None)              # the car picked for the app left behind
+                rec.pop("ego_color", None)
+                rec.pop("ego_plate", None)
         elif slot == "map":
             app = ctx.get("app")
             if rec.get("app") != was["app"]:
@@ -4278,6 +4418,10 @@ def _edit_slots(slots, rec, ctx, cfg, apps, catalog, repo, tag_prefix, args=None
             now = derived_from_yaml(rec.get("config"), ctx.get("staged"), args)
             rec["sumo_gui"] = edit_sumo(rec.get("config"), rec.get("sumo_gui", True),
                                         now["carla_tick"] or FIXS_FEED_S)
+        elif slot == "ego":
+            own = yaml_ego_blueprint(rec.get("config"))
+            if own:
+                rec["ego"] = edit_ego(rec.get("ego"), own, cfg)
     return cfg
 
 
@@ -4507,6 +4651,9 @@ def _rec_to_args(rec, args):
     # explicit flag changes only this run, never the stored setup (see _apply_cli).
     args.sumo_gui = bool(rec.get("sumo_gui", True)) if args.sumo_gui is None \
         else bool(args.sumo_gui)
+    args.ego = rec.get("ego")
+    args.ego_color = rec.get("ego_color")
+    args.ego_plate = rec.get("ego_plate")     # now the setup's {"text", "style"}
 
 
 def default_config(staged, map_name, setup_app_id, current=None):
@@ -4827,8 +4974,8 @@ def build_parser():
                          "application -- whoever started it. With --app, that "
                          "app's own process is included; without it, every app's is")
     ap.add_argument("--list", nargs="?", const="runs",
-                    choices=["runs", "apps", "maps", "setups"], default=None,
-                    metavar="runs|apps|maps|setups",
+                    choices=["runs", "apps", "maps", "setups", "vehicles"], default=None,
+                    metavar="runs|apps|maps|setups|vehicles",
                     help="print and exit: the co-sim runs on this machine (the default: "
                          "live and dead, their ports and children, who holds the default "
                          "ports), the declared apps, the maps on this machine, or the "
@@ -5009,6 +5156,20 @@ def build_parser():
     ap.add_argument("--sumo-no-start", action="store_true",
                     help="[cpp] launch sumo-gui but omit --start, so it opens loaded "
                          "and waits for you to press Play (overrides SumoSetup.AutoStart)")
+    ap.add_argument("--ego", default=None, metavar="BLUEPRINT",
+                    help="the ego vehicle CARLA drives, instead of the scenario's "
+                         "CarlaSetup.EgoBlueprint: a stock blueprint or a vehicle-library id "
+                         "(vehicle.toyota.rav4_prime, or just rav4_prime). Saved with the setup, "
+                         "as the other flags are")
+    ap.add_argument("--ego-color", default=None, metavar="R,G,B",
+                    help="the ego's paint, instead of the scenario's CarlaSetup.EgoColor "
+                         "(e.g. 150,20,30). Saved with the setup")
+    ap.add_argument("--ego-plate", default=None, metavar="TEXT",
+                    help="letters on the ego's licence plate (up to 8), on a library car built with "
+                         "a plate part; \"\" clears it. Saved with the setup")
+    ap.add_argument("--ego-plate-style", default=None, choices=EGO_PLATE_STYLES,
+                    help="the plate's look: a state style, generic, or own (the car's own plate, "
+                         "the default). Saved with the setup")
     ap.add_argument("--app-args", default=None, metavar="ARGS",
                     help="the app's own options, as one string (e.g. \"--egoDepart 29400\"); "
                          "handed to its launch command as COSIM_APP_ARGS")
@@ -5994,8 +6155,24 @@ def main():
         run_profile.save(setup_name, setup)
     args.map = target_map
     # After the write-throughs and the profile save, so both keep the chosen yaml.
-    if app_overlay and os.path.isfile(config_yaml):
-        config_yaml = write_run_config(config_yaml, app_overlay, app["id"])
+    run_overlay = dict(app_overlay or {})
+    own_ego = yaml_ego_blueprint(config_yaml) if os.path.isfile(config_yaml) else None
+    if own_ego:
+        ego = {}
+        if getattr(args, "ego", None) and args.ego != own_ego:
+            ego["EgoBlueprint"] = args.ego
+        if getattr(args, "ego_color", None):
+            ego["EgoColor"] = args.ego_color
+        plate = getattr(args, "ego_plate", None)
+        if isinstance(plate, str):           # a flag that no saved setup has taken in yet
+            plate = parse_ego_plate(plate, getattr(args, "ego_plate_style", None))
+        if plate:
+            ego["EgoPlate"] = plate
+        if ego:
+            run_overlay = _merged(run_overlay, {"CarlaSetup": ego})
+    if run_overlay and os.path.isfile(config_yaml):
+        config_yaml = write_run_config(config_yaml, run_overlay,
+                                       app["id"] if app_overlay else "vehicle")
         _record_run(user_config_yaml, config_yaml)
 
     # TL + sign placement (source build only; idempotent via markers). Runs after

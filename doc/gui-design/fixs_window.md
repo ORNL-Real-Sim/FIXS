@@ -14,6 +14,62 @@ Double-clicking `FIXS.bat` (or running `./FIXS.sh` with no arguments from a
 terminal) prints the common options and asks for them once. Type `gui` there to
 open the window.
 
+## The Run tab
+
+The top bar picks the **TestRun**, a saved run setup (a combo; **All TestRuns** shows
+the full list beside the form, and the window remembers that choice), and holds
+**Run** / **Stop**. Below it, two cards show the **car** and the **track**, then one
+row each for the controller, scenario, driver, simulators and the machine's
+**CARLA**. The controller is the app's script: a map change switches to a controller
+that lists the map and keeps the rest, and a controller change keeps the map (and
+the same scenario yaml when the new one offers it). The rows read
+the scenario yaml, so they show what the run will actually do. Options, the bridge
+engine, app arguments and the command sit under **Options and command**. The log
+takes the lower part of the tab and grows when a run starts.
+
+The tabs stay in step: coming back to the Run tab re-reads the scenario yaml, and
+a CARLA change saved in the Machine tab (or made to `~/.fixs/carla.json` outside
+the window) re-reads the machine, so the header, the CARLA row and what is
+installed in CARLA follow it.
+
+**Machine tab.** One row each for FIXS, CARLA, Python, SUMO and Maps, with a status
+dot; CARLA and Python open their editor in place. **Check this machine** runs the
+Doctor and puts each problem under its row (the full report is folded under *Every
+check*). `carla.json` keeps a `known` entry per CARLA mode and `--version --json`
+reports it with the installs found on disk (`carla_known`), so switching between a
+source build and a packaged release loses neither path; the form says when it
+differs from what the machine uses until it is saved.
+
+**Look.** `gui/style.py` holds one base font (10 pt) and theme-aware colours.
+Secondary text is muted by colour, never shrunk, and text wraps or elides with a
+tooltip instead of being cut. `test_gui_style.py` checks the rules.
+
+**Car.** The row shows the ego car the scenario drives, with a picture and its
+paint. **Change car…** opens the car picker:
+
+- A list of the vehicle library's cars and a few stock CARLA cars.
+- A header with a turntable picture (24 views, drag to turn), the headline numbers,
+  the paint swatches (the car's factory colours, the scenario's own, or a custom
+  colour) and a plate text with a state style.
+- A **data set** selector and one page per subsystem (Powertrain, Battery & energy,
+  Brakes & regen, Tires, Aero & road load, Body), laid out like CarMaker's vehicle
+  data set. Each backend keeps its own model of a car: the CARLA data set comes from
+  the bundle's `vehicle.yaml`, and others (a CarMaker vehicle, a Simulink
+  calibration) from `datasets.yaml` beside it in the library. Values the library
+  marks as placeholders are tagged *estimate*.
+
+The pick is remembered per scenario (`~/.fixs/gui_state.json`) and reaches the run
+as `--ego` / `--ego-color` / `--ego-plate` + `--ego-plate-style`. The engine writes them
+into the run's copy of the yaml (`CarlaSetup.EgoBlueprint` / `EgoColor` / `EgoPlate`);
+the scenario file itself is not edited. The plate shows in CARLA on a car built with a
+plate part (see Carla/README.md); an older build keeps its own.
+
+**Pictures.** `Carla/vehicles/preview.py` renders the bundle's source model on this
+machine, once, into `~/.fixs/vehicles/<id>/preview/`. A render is stored as the car
+with grey paint plus the paint mask (from the manifest's `materials.paint`), so a new
+paint colour is a blend, not a re-render. A rig-only release, which has no source
+model, ships the same layers in its `preview/` (`prep_vehicle.py --pack` adds them).
+
 ## How it is built: the engine is the backend
 
 The window does not implement co-simulation. Each button starts `run_cosim` with
@@ -37,7 +93,9 @@ These are ordinary `run_cosim` flags. Scripts can use them too.
 
 | Flag | What it does |
 |---|---|
-| `--list apps\|maps\|setups` | the declared apps (with the staged path of each scenario yaml), the maps on this machine merged with the map library, the saved run setups |
+| `--list apps\|maps\|setups\|vehicles` | the declared apps (with the staged path of each scenario yaml), the maps on this machine merged with the map library, the saved run setups, the ego cars (library and stock) with their data sets |
+| `--ego BLUEPRINT`, `--ego-color R,G,B` | the ego car and paint for this run, instead of the scenario's; saved with the setup like the other flags |
+| `--ego-plate TEXT`, `--ego-plate-style own\|generic\|IL\|TN\|CA\|VA\|GA\|AZ` | the ego's licence plate (`CarlaSetup.EgoPlate`); either alone keeps the other half of the saved plate, `--ego-plate ""` clears it; saved with the setup |
 | `--json` | with `--list`, `--doctor`, `--version`: one JSON document on stdout; anything else printed on the way goes to stderr |
 | `--stop-file PATH` | stops the run as Ctrl+C would, as soon as `PATH` exists (env `FIXS_STOP_FILE`) |
 | `--setup --carla-mode packaged\|source\|client` | CARLA setup with no prompts: `--carla-root`, `--ue4-root`, `--env-python` |
@@ -96,3 +154,8 @@ doesn't need the window; it keeps using `--serve` / `--peer`.
   against real child processes.
 - `tests/Python/unit/test_gui_window.py`: the window against a canned backend,
   offscreen. Skipped when PySide6 isn't installed.
+- `tests/Python/unit/test_gui_car.py`: the car row, the flags a pick becomes, the
+  car picker.
+- `tests/Python/unit/test_ego_vehicle_row.py`: `--ego` / `--ego-color` in the engine.
+- `tests/Python/unit/test_vehicle_summary_preview.py`: `--list vehicles` and the
+  repaintable preview.

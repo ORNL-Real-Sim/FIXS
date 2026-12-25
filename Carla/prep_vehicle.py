@@ -147,11 +147,18 @@ def prep(bundle, blender=None, allow_mismatch=False, keep_work=False):
         np.savez_compressed(os.path.join(work, "parts.npz"), **arrays)
         _write_json(os.path.join(work, "parts.json"), meta)
         fbx = os.path.join(m["dir"], vmanifest.RIG_FBX)
-        run_blender(blender, ["rig", work, fbx, repr(src["decimate"])])
+        plate_fbx = os.path.join(m["dir"], vmanifest.RIG_PLATE_FBX)
+        if os.path.isfile(plate_fbx):
+            os.remove(plate_fbx)
+        run_blender(blender, ["rig", work, fbx, repr(src["decimate"])]
+                    + ([plate_fbx] if meta["plate_parts"] else []))
         with open(os.path.join(work, "rig_stats.json"), "r", encoding="utf-8") as fh:
             report["rig"] = json.load(fh)
         report["rig"]["fbx"] = vmanifest.RIG_FBX
         report["rig"]["sha256"] = sha256_of(fbx)
+        if meta["plate_parts"]:
+            report["rig"]["plate"] = {"fbx": vmanifest.RIG_PLATE_FBX, "sha256": sha256_of(plate_fbx),
+                                      "triangles": report["rig"].get("plate", {}).get("triangles")}
 
         tex_dest = os.path.join(m["dir"], vmanifest.RIG_TEXTURES)
         if os.path.isdir(tex_dest):
@@ -172,14 +179,23 @@ def prep(bundle, blender=None, allow_mismatch=False, keep_work=False):
 
 
 def pack(bundle, out_zip, include_source=False):
-    """Zip the publishable part of a prepared bundle: vehicle.yaml, README.md, rig/ (+ source/)."""
+    """Zip the publishable part of a prepared bundle: vehicle.yaml, README.md, datasets.yaml,
+    rig/, a preview/ render (+ source/)."""
     import zipfile
     m = vmanifest.load(os.path.join(bundle, vmanifest.MANIFEST_NAME))
     if not os.path.isfile(os.path.join(bundle, vmanifest.RIG_FBX)):
         sys.exit("[prep] {} is not prepared yet (no {})".format(bundle, vmanifest.RIG_FBX))
     roots = [vmanifest.RIG_DIR] + (["source"] if include_source else [])
+    from vehicles import preview, summary
+    v = summary.from_bundle(bundle)
+    if preview.can_render(v):            # a rig-only release still gets a picture for the FIXS window
+        scene = preview.load_scene(v)
+        preview.render(v, out_dir=os.path.join(bundle, "preview"), scene=scene)
+        preview.render_turntable(v, out_dir=os.path.join(bundle, "preview"), scene=scene)
+    if os.path.isdir(os.path.join(bundle, "preview")):
+        roots.append("preview")
     plate = (m["materials"].get("plate") or {}).get("texture")
-    files = [n for n in (vmanifest.MANIFEST_NAME, "README.md", plate)
+    files = [n for n in (vmanifest.MANIFEST_NAME, "README.md", summary.DATASETS_FILE, plate)
              if n and os.path.isfile(os.path.join(bundle, n))]
     for r in roots:
         for root, _, names in os.walk(os.path.join(bundle, r)):

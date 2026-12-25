@@ -40,6 +40,7 @@ SHARED_DIR = INSTALL_ROOT + "/_Shared"
 EDITOR_MAP = "/Game/Carla/Maps/OpenDriveMap"  # small level; the script never touches it
 UNREAL_SCRIPT = os.path.join(HERE, "vehicles", "unreal_build.py")
 FACTORY_GAME_PATH = "/Game/Carla/Blueprints/Vehicles/VehicleFactory"
+PLATE_COMPONENT = "Body"   # the parts_pawn component that holds the plate
 
 # Stock CARLA 0.9.15 assets the build reads or duplicates. The paint parent sits on
 # M_CarPaint_Master, whose colour is the "Base Color" parameter alone; the Tesla's
@@ -52,6 +53,8 @@ STOCK = {
     "front_wheel": "/Game/Carla/Blueprints/Vehicles/Tesla/BP_Tesla_FLW",
     "rear_wheel": "/Game/Carla/Blueprints/Vehicles/Tesla/BP_Tesla_RLW",
     "base_pawn": "/Game/Carla/Blueprints/Vehicles/BaseVehiclePawn",
+    # a BaseVehiclePawn child with empty static-mesh parts; duplicated, its "Body" carries the plate
+    "parts_pawn": "/Game/Carla/Blueprints/USDImportTemplates/BaseUSDImportVehicle",
     "vehicle_factory": FACTORY_GAME_PATH,
     "paint_parent": "/Game/Carla/Static/Car/4Wheeled/LincolnMKZ2020/Materials/MI_Lincoln2020_bodywork",
     "glass": "/Game/Carla/Static/Car/4Wheeled/Tesla/Materials/MI_CarGlass_TeslaM3",
@@ -87,13 +90,17 @@ def collision_box_cm(m):
             "z": round((height - clear) * 100, 2)}
 
 
-def unreal_job(m, slots, action, owned_ids, register, result_path, textures_dir, fbx):
-    """Everything unreal_build.py needs, resolved from the manifest; no defaults of its own."""
+def unreal_job(m, slots, action, owned_ids, register, result_path, textures_dir, fbx, plate_fbx=None):
+    """Everything unreal_build.py needs, resolved from the manifest; no defaults of its own.
+
+    `plate_fbx` (rig/plate.fbx) builds the licence plate as the blueprint's PLATE_COMPONENT,
+    which is what lets a run retexture it; without it the plate stays in the body mesh."""
     d, w = m["dimensions"], m["wheels"]
     return {
         "action": action, "id": m["id"], "asset_name": m["asset_name"],
         "dest": asset_dir(m), "shared": SHARED_DIR, "stock": dict(STOCK),
         "fbx": fbx, "textures_dir": textures_dir, "slots": slots,
+        "plate_fbx": plate_fbx, "plate_component": PLATE_COMPONENT,
         "paint_color": m["factory"]["recommended_colors"][0],
         "wheels": {"radius_cm": w["radius_m"] * 100.0, "width_cm": w["width_m"] * 100.0,
                    "max_steer_deg": w["max_steer_deg"], "rear_max_steer_deg": w["rear_max_steer_deg"]},
@@ -187,7 +194,7 @@ def bundle_from_library(repo, name):
 
 
 def rig_inputs(m):
-    """(fbx, slots, textures_dir) from the bundle's rig/, or exit saying to run prep."""
+    """(fbx, slots, textures_dir, plate fbx or None) from the bundle's rig/, or exit saying to run prep."""
     fbx = os.path.join(m["dir"], vmanifest.RIG_FBX)
     mats = os.path.join(m["dir"], vmanifest.RIG_MATERIALS)
     if not (os.path.isfile(fbx) and os.path.isfile(mats)):
@@ -195,7 +202,8 @@ def rig_inputs(m):
             m["dir"], vmanifest.RIG_FBX, vmanifest.RIG_MATERIALS))
     with open(mats, "r", encoding="utf-8") as fh:
         slots = json.load(fh)["slots"]
-    return fbx, slots, os.path.join(m["dir"], vmanifest.RIG_TEXTURES)
+    plate = os.path.join(m["dir"], vmanifest.RIG_PLATE_FBX)
+    return fbx, slots, os.path.join(m["dir"], vmanifest.RIG_TEXTURES), plate if os.path.isfile(plate) else None
 
 
 # ---------------------------------------------------------------- CARLA side
@@ -296,7 +304,7 @@ def install(m, carla_root, ue4_root, uproject, editor, register=True, register_o
     except props.ManifestError as exc:
         sys.exit("[vehicle] {}".format(exc))
     need_factory = register or register_only
-    fbx, slots, tex = rig_inputs(m)
+    fbx, slots, tex, plate_fbx = rig_inputs(m)
     if not dry_run:
         procs, locked = wait_until_free(carla_root, need_factory, wait_s)
         held = [f for f in _files(props.content_dir(carla_root, asset_dir(m)))
@@ -310,7 +318,7 @@ def install(m, carla_root, ue4_root, uproject, editor, register=True, register_o
     action = "register" if register_only else "install"
     owned = catalog.owned_ids(carla_root) + ([m["id"]] if adopt else [])
     job = unreal_job(m, slots, action, owned, need_factory,
-                     os.path.join(work, "result_{}.json".format(action)), tex, fbx)
+                     os.path.join(work, "result_{}.json".format(action)), tex, fbx, plate_fbx)
     backup = backup_factory(carla_root) if need_factory and not dry_run else None
     fpath = factory_file(carla_root)
     before = os.path.getmtime(fpath) if os.path.isfile(fpath) else None
@@ -330,6 +338,8 @@ def install(m, carla_root, ue4_root, uproject, editor, register=True, register_o
         "id": m["id"], "title": m["title"], "carla_root": os.path.abspath(carla_root),
         "asset_dir": asset_dir(m), "class_path": class_path(m), "manifest": m["path"],
         "registered": bool(registered), "factory_backup": backup or prior.get("factory_backup"),
+        "plate_part": (bool(prior.get("plate_part")) if register_only
+                       else bool((res.get("plate_component") or {}).get("mesh"))),
         "installed_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "editor_result": job["result"]})
     if not res.get("ok"):
@@ -340,6 +350,8 @@ def install(m, carla_root, ue4_root, uproject, editor, register=True, register_o
                  "Re-run with --register-only once nothing holds the factory.".format(fact))
     log("{} {}: {} (VehicleFactory: {}).".format("registered" if register_only else "installed",
                                                  m["id"], asset_dir(m), fact.get("action", "not edited")))
+    if res.get("plate_component"):
+        log("licence plate built as its own part: a run can letter it (--ego-plate)")
     log("restart CARLA servers on this install to see it; check it with --verify {}".format(m["id"]))
     return 0
 
