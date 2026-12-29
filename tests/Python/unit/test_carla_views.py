@@ -322,10 +322,10 @@ def test_a_fresh_image_stamped_with_the_frame_before_is_recorded_as_its_own_tick
     assert slot.relabelled == 2 and slot.latest[1] == 13
 
 
-def test_a_repeat_or_late_stamp_is_not_moved_to_a_tick_not_yet_ticked():
+def test_a_stale_stamp_moves_at_most_one_tick_past_the_one_being_ticked():
     slot = cv._Slot(dict(VIEW, Display=False))
     slot.ticking = 10
-    assert [slot.frameOf(_Image(f, 4, 4, 0)) for f in (10, 10)] == [10, 10]   # same tick twice
-    slot.ticking = 12
-    assert [slot.frameOf(_Image(f, 4, 4, 0)) for f in (12, 11)] == [12, 11]   # late, out of order
-    assert slot.relabelled == 0
+    assert [slot.frameOf(_Image(f, 4, 4, 0)) for f in (10, 10, 10)] == [10, 11, 10]
+    slot.ticking = 13
+    assert [slot.frameOf(_Image(f, 4, 4, 0)) for f in (13, 12)] == [13, 12]   # late, out of order
+    assert slot.relabelled == 1
