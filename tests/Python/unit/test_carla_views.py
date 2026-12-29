@@ -293,3 +293,39 @@ def test_the_recorded_hud_is_the_one_sampled_for_that_world_frame(monkeypatch, t
         lamps.append('red' if red[2] > 180 else 'green' if green[1] > 160 else '?')
     cap.release()
     assert lamps == ['red', 'green']
+
+
+def test_a_fresh_image_stamped_with_the_frame_before_is_recorded_as_its_own_tick(monkeypatch, tmp_path):
+    """Linux CARLA can stamp tick 11's render as 10: the video still gets 10, 11, 12, 13, none repeated."""
+    cv2 = pytest.importorskip("cv2")
+    monkeypatch.setattr(cv, "_Display", _Display)
+    path = tmp_path / "stamp.avi"
+    world = _World()
+    v = cv.CarlaViews(world, [dict(VIEW, Display=False, Record=str(path))], 0.05)
+    cam = None
+    for tick, stamp, value in ((10, 10, 40), (11, 10, 80), (12, 12, 120), (13, 12, 160)):
+        world.frame = tick - 1
+        v.update({"ego": _Actor(7)}.get, 1.0)
+        cam = cam or world.spawned[0]
+        cam.callback(_Image(stamp, 64, 48, value))
+    slot = v._views[0].slot
+    v.close()
+    cap = cv2.VideoCapture(str(path))
+    frames = []
+    while True:
+        ok, img = cap.read()
+        if not ok:
+            break
+        frames.append(int(img[24, 32, 0]))
+    cap.release()
+    assert frames == pytest.approx([40, 80, 120, 160], abs=8)
+    assert slot.relabelled == 2 and slot.latest[1] == 13
+
+
+def test_a_repeat_or_late_stamp_is_not_moved_to_a_tick_not_yet_ticked():
+    slot = cv._Slot(dict(VIEW, Display=False))
+    slot.ticking = 10
+    assert [slot.frameOf(_Image(f, 4, 4, 0)) for f in (10, 10)] == [10, 10]   # same tick twice
+    slot.ticking = 12
+    assert [slot.frameOf(_Image(f, 4, 4, 0)) for f in (12, 11)] == [12, 11]   # late, out of order
+    assert slot.relabelled == 0
