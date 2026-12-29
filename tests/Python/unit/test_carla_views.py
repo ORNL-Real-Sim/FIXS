@@ -194,6 +194,25 @@ def test_a_prewarmed_camera_is_spawned_once_and_moved_with_its_target(views):
     assert cam.destroyed
 
 
+def test_a_prewarmed_camera_on_a_physics_target_is_attached_not_moved(views):
+    """CARLA drives it, so no exact pose exists before the tick: a rigid attachment, never a predicted move."""
+    world, v = views
+    assert v.prewarm(carla.Transform(carla.Location(0.0, 0.0, 30.0))) == 1
+    free = world.spawned[0]
+    placed = []
+    present = {"ego": _Actor(7)}
+    v.update(present.get, 0.1, poseOf=lambda t: None, place=lambda i, tf: placed.append(i),
+             physics=lambda t: t == "ego")
+    cam = world.spawned[-1]
+    assert free.destroyed and cam is not free and cam.parent is present["ego"] and not placed
+    v.update(present.get, 0.2, poseOf=lambda t: None, place=lambda i, tf: placed.append(i),
+             physics=lambda t: t == "ego")
+    assert len(world.spawned) == 2 and not placed and not cam.destroyed
+    cam.callback(_Image(3, 64, 48, 0))
+    assert v._views[0].slot.seq == 1
+    v.close()
+
+
 def test_the_mount_pose_is_where_a_rigid_attachment_puts_the_camera():
     """Composed with the target's own matrix: same place and same viewing direction, on a slope."""
     parent = carla.Transform(carla.Location(5.0, -3.0, 1.0), carla.Rotation(pitch=4.0, yaw=37.0))

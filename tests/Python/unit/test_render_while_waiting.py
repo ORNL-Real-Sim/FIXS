@@ -114,11 +114,11 @@ def _carlaSetup(tmp_path, carla):
     return cfg.Carla_setup
 
 
-def test_render_while_waiting_is_on_and_view_prewarm_off_unless_the_yaml_says(tmp_path):
+def test_render_while_waiting_and_view_prewarm_are_on_unless_the_yaml_says(tmp_path):
     default = _carlaSetup(tmp_path, {})
-    assert default["ViewPrewarm"] is False and default["RenderWhileWaiting"] is True
-    flipped = _carlaSetup(tmp_path, {"ViewPrewarm": True, "RenderWhileWaiting": False})
-    assert flipped["ViewPrewarm"] is True and flipped["RenderWhileWaiting"] is False
+    assert default["ViewPrewarm"] is True and default["RenderWhileWaiting"] is True
+    off = _carlaSetup(tmp_path, {"ViewPrewarm": False, "RenderWhileWaiting": False})
+    assert off["ViewPrewarm"] is False and off["RenderWhileWaiting"] is False
 
 
 def _step(watch, phase, simTime, ego, recv=0.0, flush=0.0, pacing=0.0, sleep=0.0):

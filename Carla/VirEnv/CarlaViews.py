@@ -518,11 +518,12 @@ class CarlaViews:
             n += 1
         return n
 
-    def update(self, resolve, simTime, poseOf=None, place=None):
+    def update(self, resolve, simTime, poseOf=None, place=None, physics=None):
         """Attach each camera to the actor ``resolve(target)`` returns; call once per tick, pre-tick.
 
         A prewarmed camera is moved instead: to its mount on ``poseOf(target)`` (the pose this tick
         renders, or None to use the actor's last snapshot), through ``place(actorId, tf)``.
+        One whose target ``physics(target)`` says CARLA drives is attached to it instead.
         """
         ticking = self._world.get_snapshot().frame + 1
         for v in self._views:
@@ -530,7 +531,7 @@ class CarlaViews:
             if v.closed:
                 continue
             if v.free:
-                self._follow(v, resolve, simTime, poseOf, place)
+                self._follow(v, resolve, simTime, poseOf, place, physics)
                 continue
             if v.slot.closed and v.slot.display:
                 v.slot.display = False
@@ -557,7 +558,7 @@ class CarlaViews:
             self._drop(v)
             self._attach(v, actor, simTime)
 
-    def _follow(self, v, resolve, simTime, poseOf, place):
+    def _follow(self, v, resolve, simTime, poseOf, place, physics=None):
         if v.slot.closed and v.slot.display:
             v.slot.display = False
             if v.slot.recorder is None:
@@ -575,6 +576,14 @@ class CarlaViews:
                 v.live = False
                 print("ViewSetup '%s': '%s' left at t=%.2f; waiting for it to return"
                       % (v.slot.name, v.slot.target, simTime))
+            return
+        if physics is not None and physics(v.slot.target):
+            # A predicted pose shakes the car in the frame; a rigid attachment does not.
+            self._drop(v)
+            v.free = v.live = False
+            print("ViewSetup '%s': '%s' is driven by CARLA physics, so its camera is attached, not moved"
+                  % (v.slot.name, v.slot.target))
+            self._attach(v, actor, simTime)
             return
         tf = poseOf(v.slot.target) if poseOf is not None else None
         tf = mountPose(tf if tf is not None else predictedPose(actor, self._step), v.view,
