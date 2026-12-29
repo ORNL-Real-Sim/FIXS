@@ -244,7 +244,8 @@ class _Slot:
         """World frame ``image`` shows; CARLA on Linux can stamp a fresh render with the frame before."""
         f = image.frame
         top = self._topFrame
-        if f == top and self.ticking is not None and f < self.ticking:
+        # At most one tick ahead: an image can land after the tick returns, before the next update.
+        if f == top and self.ticking is not None and f <= self.ticking:
             f += 1
             self.relabelled += 1
         if top is None or f > top:
