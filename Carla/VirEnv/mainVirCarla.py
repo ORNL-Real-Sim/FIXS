@@ -668,7 +668,8 @@ def main(argv=None):
 
             if views.active():
                 _t0 = time.perf_counter()
-                views.update(_viewActor, simTime, poseOf=_viewPose, place=backend.queueTransform)
+                views.update(_viewActor, simTime, poseOf=_viewPose, place=backend.queueTransform,
+                             physics=lambda t: virEnvOwnsEgo and t == egoId)
                 phase["views"] += time.perf_counter() - _t0
 
             _t0 = time.perf_counter()
