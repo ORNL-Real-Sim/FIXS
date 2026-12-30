@@ -3838,6 +3838,43 @@ def _fail_peer(why, retryable=False):
     peer.fail(sock, why, retryable=retryable)
 
 
+def _map_outdated(args, cfg, target_map, ent, repo):
+    """Check an installed library map against the release; True if the user chose to update it.
+
+    Compares the digest recorded at install (the cook on a packaged CARLA, the zip on a
+    source build) with the one the release publishes now. Without a terminal it only warns."""
+    import import_map
+    mode = cfg.get("mode")
+    if not ent or import_map.resolve_cooked_map(cfg["carla_root"], target_map, mode=mode) is None:
+        return False
+    asset = ent.get("asset") if mode == "source" else import_map.catalog_cooked_asset(ent)
+    verdict, _have, _want = import_map.map_freshness(
+        cfg["carla_root"], target_map, mode, repo, ent.get("release"), asset)
+    if verdict == "current":
+        print(f"[cosim] map '{target_map}' is the library's current version ({asset})")
+        return False
+    if verdict == "unrecorded":
+        print(f"[cosim] map '{target_map}': cannot tell if it is the library's current "
+              f"version (installed before FIXS recorded its source). --reimport once to "
+              f"start checking it.")
+        return False
+    if verdict == "unknown":
+        print(f"[cosim] map '{target_map}': could not reach the library to check it is current.")
+        return False
+    redo = "re-download and re-cook" if mode == "source" else "re-download and re-install"
+    print(f"[cosim] map '{target_map}' is OUT OF DATE: release '{ent.get('release')}' has "
+          f"published a new {asset} since it was installed here.")
+    # isatty() is also True for `< NUL` on Windows, so ask only with a real console.
+    if _interactive(args) and _stdin_is_console():
+        ans = _ask(f"[cosim] Update it now ({redo})? [Y/n]: ", default="n").lower()
+        if not ans.startswith("n"):
+            return True
+        print("[cosim] running the installed version.")
+        return False
+    print("[cosim]   running the installed version; re-run with --reimport to update it.")
+    return False
+
+
 def _check_map_source(args, carla_root, target_map, mode):
     """Is the map already cooked here the one this run's SUMO data belongs to?
 
@@ -5327,6 +5364,12 @@ def main():
                 args.reimport = True
                 resolved = None
 
+    # Before the app starts, so an update prompt does not interleave with its output.
+    if not args.no_launch and cfg is not None and cfg.get("mode") in ("source", "packaged") \
+            and not args.reimport and _map_outdated(args, cfg, target_map, ent, repo):
+        args.reimport = True
+        resolved = None
+
     # A library ego vehicle (CarlaSetup.EgoBlueprint) must be in this CARLA before it launches.
     _ensure_ego_vehicle(args, cfg, args.config or (setup or {}).get("config"))
 
@@ -5476,8 +5519,6 @@ def main():
         _hold_map(target_map)
         resolved = None if args.reimport else \
             import_map.resolve_cooked_map(cfg["carla_root"], target_map, mode="packaged")
-        if resolved is not None:
-            _check_map_source(args, cfg["carla_root"], target_map, "packaged")
 
         if resolved is None:
             # Say so BEFORE the download. A precooked package is gigabytes, and the
