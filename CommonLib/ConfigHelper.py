@@ -216,7 +216,7 @@ class ConfigHelper:
         self.Carla_setup["ParkOutOfView"] = self.parserFlag(carla_node, "ParkOutOfView", True)
         # The bridge destroys the vehicles and proxies it made when it exits, so a reused CARLA starts empty.
         self.Carla_setup["DestroyActorsOnExit"] = self.parserFlag(carla_node, "DestroyActorsOnExit", True)
-        # View cameras made and rendered at start-up, not when their target first appears. Python bridge only.
+        # View cameras made at start-up and moved each tick; a CARLA-physics target's are attached instead. Python bridge only.
         self.Carla_setup["ViewPrewarm"] = self.parserFlag(carla_node, "ViewPrewarm", True)
         # CARLA renders freely while the bridge waits out a warm-up, so the GPU keeps its clock. Python bridge only.
         self.Carla_setup["RenderWhileWaiting"] = self.parserFlag(carla_node, "RenderWhileWaiting", True)
