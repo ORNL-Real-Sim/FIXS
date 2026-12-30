@@ -1,8 +1,8 @@
 name: realsim
 channels:
   - conda-forge
-  - defaults
-channel_priority: strict
+  # Keep the defaults channel out, even when .condarc adds it.
+  - nodefaults
 
 dependencies:
   - python=3.10
