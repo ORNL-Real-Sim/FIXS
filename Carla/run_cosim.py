@@ -635,6 +635,10 @@ def sumo_launch_cmd(sumocfg, traci_port, num_clients, gui, autostart, app=None,
         cmd += ["--start", "true" if autostart else "false"]
         origins.append(("--start", "true" if autostart else "false",
                         "SumoSetup.AutoStart"))
+        # Overrides a sumocfg's <threads>: sumo-gui's threaded step can deadlock mid-run.
+        if not any(f == "--threads" for f, _v, _o in origins):
+            cmd += ["--threads", "1"]
+            origins.append(("--threads", "1", "sumo-gui: threaded steps can hang"))
     return cmd, origins
 
 
@@ -2708,9 +2712,10 @@ def _ensure_ego_vehicle(args, cfg, config_yaml):
         return
     if not config_yaml or not os.path.isfile(config_yaml) or not scenario_has_carla(config_yaml):
         return
-    bp_id = (get_yaml_scalar(config_yaml, "CarlaSetup", "EgoBlueprint") or "").strip("'\"")
-    if not bp_id:
+    own = yaml_ego_blueprint(config_yaml)
+    if not own:
         return
+    bp_id = getattr(args, "ego", None) or own
     import import_vehicle
     state = import_vehicle.ensure_for_run(bp_id, cfg["carla_root"], cfg["mode"],
                                           ue4_root=cfg.get("ue4_root"),
@@ -3268,7 +3273,8 @@ def derived_from_yaml(config_yaml, staged, args=None):
                 # describing them have nothing to describe.
                 "sumo_only": bool(getattr(args, "sumo_only", False)),
                 "carla_tick": getattr(args, "carla_tick", None),
-                "realtime": None}
+                "realtime": None,
+                "ego_yaml": None}
     host, port = read_carla_endpoint(config_yaml)
     # An EXPLICIT EnablePythonBackend wins over the app's declaration: the
     # declaration exists because a hand-written yaml usually omits the key and
@@ -3289,7 +3295,73 @@ def derived_from_yaml(config_yaml, staged, args=None):
             # will actually run instead of a number the setup remembered.
             "carla_tick": _yaml_float(config_yaml, "CarlaSetup", "CarlaTimeStep", 0.0)
                           or FIXS_FEED_S,
-            "realtime": read_realtime_pacing(config_yaml)}
+            "realtime": read_realtime_pacing(config_yaml),
+            "ego_yaml": yaml_ego_blueprint(config_yaml)}
+
+
+def yaml_ego_blueprint(config_yaml):
+    """The scenario's CarlaSetup.EgoBlueprint, or None if it has no CARLA or no ego."""
+    if not config_yaml or not os.path.isfile(config_yaml) or not scenario_has_carla(config_yaml):
+        return None
+    return (get_yaml_scalar(config_yaml, "CarlaSetup", "EgoBlueprint") or "").strip("'\"") or None
+
+
+def resolve_ego(name):
+    """A full blueprint id for `name`: as given, else the library vehicle whose model it names."""
+    if not name or name.startswith("vehicle."):
+        return name
+    from vehicles import catalog as vcat
+    ent = vcat.entry(vcat.fetch_catalog(vcat.resolve_repo())[0], name)
+    return ent["id"] if ent else vcat.resolve_id(name)
+
+
+# Stock cars offered in the vehicle menu besides the library's; any other blueprint can be typed.
+STOCK_EGO_PICKS = ("vehicle.tesla.model3", "vehicle.lincoln.mkz_2020", "vehicle.toyota.prius")
+
+
+def edit_ego(current, own, cfg, ask=None):
+    """Pick the ego vehicle: the scenario's own, a library vehicle, a stock car, or a typed id.
+
+    Returns the blueprint to use instead of the scenario's, or None to keep the scenario's."""
+    import import_vehicle
+    from vehicles import catalog as vcat
+    ask = ask or _ask
+    vehicles, where = vcat.fetch_catalog(vcat.resolve_repo())
+    titles = {v["id"]: v["title"] for v in vehicles}
+    root, mode = (cfg or {}).get("carla_root"), (cfg or {}).get("mode")
+
+    def note(bp):
+        if bp in vcat.STOCK_IDS:
+            return "stock CARLA"
+        if root and mode in ("source", "packaged"):
+            if import_vehicle.install_state(bp, root, mode) == "installed":
+                return "installed in this CARLA"
+        return "library; installed on its first run" if bp in titles else "not stock, not in the library"
+
+    options = [own] + [v for v in titles if v != own] + [s for s in STOCK_EGO_PICKS if s != own]
+    now = current or own
+    print("[cosim] Ego vehicle (the car CARLA drives as the ego):")
+    for i, bp in enumerate(options, 1):
+        tag = "  <- current" if bp == now else ""
+        own_tag = ", the scenario's own" if bp == own else ""
+        title = f"  {titles[bp]}" if bp in titles else ""
+        print(f"   {i}) {bp:<28}({note(bp)}{own_tag}){title}{tag}")
+    if where is None:
+        print("[cosim]   (the vehicle library could not be read, so only these are listed)")
+    ans = ask(f"[cosim] Which? [1-{len(options)}, or type a blueprint id; Enter = keep {now}]: ",
+              "").strip()
+    if not ans:
+        pick = now
+    elif ans.isdigit() and 1 <= int(ans) <= len(options):
+        pick = options[int(ans) - 1]
+    else:
+        ent = vcat.entry(vehicles, ans)
+        pick = ent["id"] if ent else ans
+        if pick not in vcat.STOCK_IDS and not ent:
+            print(f"[cosim] note: {pick} is neither stock CARLA nor in the library; "
+                  f"the run stops if this CARLA does not have it.")
+    print(f"[cosim] ego vehicle: {pick}")
+    return None if pick == own else pick
 
 
 def edit_engine(config_yaml, current):
@@ -3439,6 +3511,8 @@ def _apply_cli(rec, args):
         rec["engine"] = args.engine
     if args.sumo_gui is not None:
         rec["sumo_gui"] = args.sumo_gui
+    if getattr(args, "ego", None):
+        rec["ego"] = resolve_ego(args.ego)
     # --carla-tick, --fast and the CARLA endpoint (--peer / --carla-host /
     # --carla-port) are NOT overlaid here: they belong to the scenario yaml, and
     # they are written through to it - the endpoint by _push_cli_endpoint below,
@@ -3838,6 +3912,43 @@ def _fail_peer(why, retryable=False):
     peer.fail(sock, why, retryable=retryable)
 
 
+def _map_outdated(args, cfg, target_map, ent, repo):
+    """Check an installed library map against the release; True if the user chose to update it.
+
+    Compares the digest recorded at install (the cook on a packaged CARLA, the zip on a
+    source build) with the one the release publishes now. Without a terminal it only warns."""
+    import import_map
+    mode = cfg.get("mode")
+    if not ent or import_map.resolve_cooked_map(cfg["carla_root"], target_map, mode=mode) is None:
+        return False
+    asset = ent.get("asset") if mode == "source" else import_map.catalog_cooked_asset(ent)
+    verdict, _have, _want = import_map.map_freshness(
+        cfg["carla_root"], target_map, mode, repo, ent.get("release"), asset)
+    if verdict == "current":
+        print(f"[cosim] map '{target_map}' is the library's current version ({asset})")
+        return False
+    if verdict == "unrecorded":
+        print(f"[cosim] map '{target_map}': cannot tell if it is the library's current "
+              f"version (installed before FIXS recorded its source). --reimport once to "
+              f"start checking it.")
+        return False
+    if verdict == "unknown":
+        print(f"[cosim] map '{target_map}': could not reach the library to check it is current.")
+        return False
+    redo = "re-download and re-cook" if mode == "source" else "re-download and re-install"
+    print(f"[cosim] map '{target_map}' is OUT OF DATE: release '{ent.get('release')}' has "
+          f"published a new {asset} since it was installed here.")
+    # isatty() is also True for `< NUL` on Windows, so ask only with a real console.
+    if _interactive(args) and _stdin_is_console():
+        ans = _ask(f"[cosim] Update it now ({redo})? [Y/n]: ", default="n").lower()
+        if not ans.startswith("n"):
+            return True
+        print("[cosim] running the installed version.")
+        return False
+    print("[cosim]   running the installed version; re-run with --reimport to update it.")
+    return False
+
+
 def _check_map_source(args, carla_root, target_map, mode):
     """Is the map already cooked here the one this run's SUMO data belongs to?
 
@@ -4115,6 +4226,7 @@ def _edit_slots(slots, rec, ctx, cfg, apps, catalog, repo, tag_prefix, args=None
                     print(f"[cosim]   {app['note']}")
                 # App defaults sit under the CLI and the saved setup, above the
                 # built-ins - so switching app brings its preferred engine with it.
+                rec.pop("ego", None)              # the vehicle picked for the app we left
                 for key in ("engine", "sumo_gui"):
                     if app["defaults"].get(key) is not None:
                         rec[key] = app["defaults"][key]
@@ -4179,6 +4291,10 @@ def _edit_slots(slots, rec, ctx, cfg, apps, catalog, repo, tag_prefix, args=None
             now = derived_from_yaml(rec.get("config"), ctx.get("staged"), args)
             rec["sumo_gui"] = edit_sumo(rec.get("config"), rec.get("sumo_gui", True),
                                         now["carla_tick"] or FIXS_FEED_S)
+        elif slot == "ego":
+            own = yaml_ego_blueprint(rec.get("config"))
+            if own:
+                rec["ego"] = edit_ego(rec.get("ego"), own, cfg)
     return cfg
 
 
@@ -4385,6 +4501,7 @@ def _rec_to_args(rec, args):
     args.map = rec.get("map")
     args.config = rec.get("config")
     args.sumo_gui = bool(rec.get("sumo_gui", True))
+    args.ego = rec.get("ego")
 
 
 def default_config(staged, map_name, setup_app_id, current=None):
@@ -4811,6 +4928,12 @@ def build_parser():
                          "cpp=VirCarlaEnv.exe (the C++ core). Both run SUMO + "
                          "TrafficLayer + a bridge and read the same yaml. Overrides "
                          "CarlaSetup.EnablePythonBackend.")
+    ap.add_argument("--ego", default=None, metavar="BLUEPRINT",
+                    help="the ego vehicle CARLA drives, instead of the scenario's "
+                         "CarlaSetup.EgoBlueprint: a stock blueprint or a vehicle-library id "
+                         "(vehicle.toyota.rav4_prime, or just rav4_prime). An interactive run "
+                         "saves it with the setup, as it does the other flags; the vehicle row "
+                         "of the summary sets it too.")
     ap.add_argument("--standalone-bridge", action="store_true",
                     help="run CARLA's own run_synchronization.py instead of the FIXS "
                          "stack. It speaks no FIXS and drives SUMO over its own TraCI "
@@ -4855,6 +4978,36 @@ def build_parser():
     return ap
 
 
+def _batch_ego(planned, ask_user, cfg=None, ask=None):
+    """--batch: one vehicle for every run, or None for each scenario's own.
+
+    The default is the vehicle of your latest saved setup for these apps, so a car
+    picked once in row 7 is the batch's too. It is installed here, before any run,
+    because a batch run cannot stop to offer the import."""
+    owns = [o for o in (yaml_ego_blueprint(p.get("yaml")) for p in planned) if o]
+    if not owns:
+        return None
+    own = max(set(owns), key=owns.count)
+    doc = run_profile.load_doc()
+    apps = {p.get("app") for p in planned}
+    latest = next((n for n in run_profile.order(doc) if doc["setups"][n].get("app") in apps), None)
+    saved = doc["setups"][latest].get("ego") if latest else None
+    cfg = cfg if cfg is not None else (env.load_config() or {})
+    if ask_user:
+        ego = edit_ego(saved, own, cfg, ask=ask)
+    else:
+        ego = saved
+        print(f"[batch] vehicle: {ego} (from your saved setup '{latest}')" if ego else
+              "[batch] vehicle: each scenario's own")
+    if ego and cfg.get("mode") in ("source", "packaged"):
+        import import_vehicle
+        state = import_vehicle.ensure_for_run(ego, cfg["carla_root"], cfg["mode"],
+                                              ue4_root=cfg.get("ue4_root"),
+                                              interactive=ask_user, ask=ask or _ask)
+        print(f"[batch] every run drives {ego} ({state} in this CARLA)")
+    return ego
+
+
 def _run_batch(args):
     """run_cosim --batch: the runs a sheet lists, one after another (CommonLib/fixs/batch.py)."""
     cfg = env.load_config()
@@ -4872,7 +5025,7 @@ def _run_batch(args):
         map=args.map, config=args.config, app_args=os.environ.get("COSIM_APP_ARGS"),
         forwarded=batch.strip_options(sys.argv[1:], parser, batch.SHEET_OWNED),
         root=app_catalog.app_root(), apps=app_catalog.load_catalog(),
-        interactive=_stdin_is_console())
+        interactive=_stdin_is_console(), pick_ego=_batch_ego)
 
 
 def main():
@@ -5327,6 +5480,12 @@ def main():
                 args.reimport = True
                 resolved = None
 
+    # Before the app starts, so an update prompt does not interleave with its output.
+    if not args.no_launch and cfg is not None and cfg.get("mode") in ("source", "packaged") \
+            and not args.reimport and _map_outdated(args, cfg, target_map, ent, repo):
+        args.reimport = True
+        resolved = None
+
     # A library ego vehicle (CarlaSetup.EgoBlueprint) must be in this CARLA before it launches.
     _ensure_ego_vehicle(args, cfg, args.config or (setup or {}).get("config"))
 
@@ -5476,8 +5635,6 @@ def main():
         _hold_map(target_map)
         resolved = None if args.reimport else \
             import_map.resolve_cooked_map(cfg["carla_root"], target_map, mode="packaged")
-        if resolved is not None:
-            _check_map_source(args, cfg["carla_root"], target_map, "packaged")
 
         if resolved is None:
             # Say so BEFORE the download. A precooked package is gigabytes, and the
@@ -5785,8 +5942,13 @@ def main():
         run_profile.save(setup_name, setup)
     args.map = target_map
     # After the write-throughs and the profile save, so both keep the chosen yaml.
-    if app_overlay and os.path.isfile(config_yaml):
-        config_yaml = write_run_config(config_yaml, app_overlay, app["id"])
+    run_overlay = dict(app_overlay or {})
+    if getattr(args, "ego", None) and os.path.isfile(config_yaml) \
+            and args.ego != yaml_ego_blueprint(config_yaml):
+        run_overlay = _merged(run_overlay, {"CarlaSetup": {"EgoBlueprint": args.ego}})
+    if run_overlay and os.path.isfile(config_yaml):
+        config_yaml = write_run_config(config_yaml, run_overlay,
+                                       app["id"] if app_overlay else "vehicle")
         _record_run(user_config_yaml, config_yaml)
 
     # TL + sign placement (source build only; idempotent via markers). Runs after

@@ -65,9 +65,8 @@ _kParkOutOfViewZ = 15000.0
 # actor's real extent -- which the reverse readback already uses, making forward
 # and reverse symmetric.
 #
-# kDefaultExtent is ONLY a sane passenger-car fallback for the TRANSIENT spawn
-# transform: an actor's bbox is not queryable until it exists, and setVehiclePose
-# overwrites the pose the same tick.
+# kDefaultExtent is only the spawn transform's fallback: a bbox is not queryable
+# until the actor exists. Traffic is re-posed the same tick; the ego is re-anchored.
 _kDefaultExtent = carla.Vector3D(2.3, 1.0, 0.75)
 # How far above the wire's road-surface z a vehicle is CREATED. Transient:
 # setVehiclePose overwrites the pose in the same tick, before world.tick, so
@@ -1144,6 +1143,12 @@ class CarlaBackend(IVirEnvBackend):
         if actor is None:
             self.logError('Ego spawn failed (spawn point blocked?)')
             return kNoHandle
+        # A physics ego keeps its spawn pose, so re-anchor it on its real half-length.
+        ext = actor.bounding_box.extent
+        if ext.x > 0.1:
+            tf = BridgeHelper.map_transfrom_Sumo_to_Carla(self._sumoTransformOf(spawnPose), ext)
+            tf.location.z += 0.3
+            actor.set_transform(tf)
         self._egoActor = actor
         self._egoActor.set_simulate_physics(True)     # full PhysX: tire contact, dynamics
         if physics:

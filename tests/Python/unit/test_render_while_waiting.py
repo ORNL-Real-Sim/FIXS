@@ -114,9 +114,9 @@ def _carlaSetup(tmp_path, carla):
     return cfg.Carla_setup
 
 
-def test_both_features_are_on_unless_the_yaml_turns_them_off(tmp_path):
-    on = _carlaSetup(tmp_path, {})
-    assert on["ViewPrewarm"] is True and on["RenderWhileWaiting"] is True
+def test_render_while_waiting_and_view_prewarm_are_on_unless_the_yaml_says(tmp_path):
+    default = _carlaSetup(tmp_path, {})
+    assert default["ViewPrewarm"] is True and default["RenderWhileWaiting"] is True
     off = _carlaSetup(tmp_path, {"ViewPrewarm": False, "RenderWhileWaiting": False})
     assert off["ViewPrewarm"] is False and off["RenderWhileWaiting"] is False
 

@@ -47,6 +47,11 @@ def asset_name(bp_id, system=None):
     return "{}_cooked_{}.tar.gz".format(bp_id, os_tag(system))
 
 
+def cook_target(system=None):
+    """The Unreal target platform a cook on this OS must build for (the editor offers only its own)."""
+    return "WindowsNoEditor" if os_tag(system) == "windows" else "LinuxNoEditor"
+
+
 def catalog_cooked_asset(ent, system=None):
     """The catalog entry's cook for this OS: `cooked_asset_<os>`, else the naming rule."""
     key = "cooked_asset_" + os_tag(system)
@@ -140,7 +145,8 @@ def cook(carla_root, editor_cmd, uproject, receipts, out_path, work, carla_versi
     out_dir = os.path.join(work, "cook_out")
     if os.path.isdir(out_dir):
         shutil.rmtree(out_dir)
-    cmd = cook_command(editor_cmd, uproject, package_packages(asset_dirs, content_root), out_dir)
+    cmd = cook_command(editor_cmd, uproject, package_packages(asset_dirs, content_root), out_dir,
+                       target=cook_target())
     log_path = os.path.join(work, "cook.log")
     with open(log_path, "w", encoding="utf-8") as fh:
         rc = (run or subprocess.call)(cmd, stdout=fh, stderr=subprocess.STDOUT)

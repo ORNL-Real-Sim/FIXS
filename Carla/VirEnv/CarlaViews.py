@@ -199,8 +199,11 @@ class _Slot:
         self.target = view['Target']
         self.size = tuple(view['Size'])
         self.display = view['Display']
-        self.image = None
+        self.latest = None        # (image, world frame) of the newest image
         self.seq = 0
+        self.ticking = None       # world frame the bridge is ticking; set pre-tick
+        self._topFrame = None
+        self.relabelled = 0
         self.closed = False
         self.recorder = None
         self.callbackCost = _Cost()
@@ -237,12 +240,25 @@ class _Slot:
         shown['frames'] += 1
         cost.add(time.perf_counter() - t)
 
+    def frameOf(self, image):
+        """World frame ``image`` shows; CARLA on Linux can stamp a fresh render with the frame before."""
+        f = image.frame
+        top = self._topFrame
+        # At most one tick ahead: an image can land after the tick returns, before the next update.
+        if f == top and self.ticking is not None and f <= self.ticking:
+            f += 1
+            self.relabelled += 1
+        if top is None or f > top:
+            self._topFrame = f
+        return f
+
     def push(self, image):
         t = time.perf_counter()
-        self.image = image
+        frame = self.frameOf(image)
+        self.latest = (image, frame)
         self.seq += 1
         if self.recorder is not None:
-            self.recorder.push(image)
+            self.recorder.push(image, frame)
         self.callbackCost.add(time.perf_counter() - t)
 
 
@@ -285,13 +301,14 @@ class _Display(threading.Thread):
                 for s in self._slots:
                     if s.closed:
                         continue
-                    image = s.image
-                    if image is None or s.seq == seen[s.name]:
+                    latest = s.latest
+                    if latest is None or s.seq == seen[s.name]:
                         continue
                     seen[s.name] = s.seq
+                    image, frame = latest
                     t = time.perf_counter()
                     bgr = cv2.cvtColor(bgraOf(image), cv2.COLOR_BGRA2BGR)
-                    s.drawHud(bgr, image.frame, self.hudCost[s.name], self.hudShown[s.name])
+                    s.drawHud(bgr, frame, self.hudCost[s.name], self.hudShown[s.name])
                     cv2.imshow(windowTitle(s.name), bgr)
                     self.cost[s.name].add(time.perf_counter() - t)
                     drew = True
@@ -343,10 +360,10 @@ class _Recorder(threading.Thread):
         self.error = None
         self.cost = _Cost()
 
-    def push(self, image):
+    def push(self, image, frame):
         if self.error is not None:
             return
-        self._queue.append(image)
+        self._queue.append((image, frame))
         self.maxQueue = max(self.maxQueue, len(self._queue))
         self._wake.set()
 
@@ -363,9 +380,9 @@ class _Recorder(threading.Thread):
                 self._wake.wait(0.05)
                 self._wake.clear()
                 continue
-            image = self._queue.popleft()
+            item = self._queue.popleft()
             t = time.perf_counter()
-            if not self._write(self.sequencer.add(image.frame, image)):
+            if not self._write(self.sequencer.add(item[1], item)):
                 return
             self.cost.add(time.perf_counter() - t)
         self._write(self.sequencer.finish())
@@ -374,7 +391,8 @@ class _Recorder(threading.Thread):
 
     def _write(self, batch):
         cv2 = self._cv2
-        for image, n in batch:
+        for item, n in batch:
+            image, frame = item
             if self._writer is None:
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 ext = os.path.splitext(self.path)[1].lower()
@@ -388,7 +406,7 @@ class _Recorder(threading.Thread):
             if image is not self._lastImage:
                 self._lastImage = image
                 self._lastBgr = cv2.cvtColor(bgraOf(image), cv2.COLOR_BGRA2BGR)
-                self.slot.drawHud(self._lastBgr, image.frame, self.hudCost, self.hudShown)
+                self.slot.drawHud(self._lastBgr, frame, self.hudCost, self.hudShown)
             for _ in range(n):
                 self._writer.write(self._lastBgr)
         return True
@@ -500,17 +518,20 @@ class CarlaViews:
             n += 1
         return n
 
-    def update(self, resolve, simTime, poseOf=None, place=None):
+    def update(self, resolve, simTime, poseOf=None, place=None, physics=None):
         """Attach each camera to the actor ``resolve(target)`` returns; call once per tick, pre-tick.
 
         A prewarmed camera is moved instead: to its mount on ``poseOf(target)`` (the pose this tick
         renders, or None to use the actor's last snapshot), through ``place(actorId, tf)``.
+        One whose target ``physics(target)`` says CARLA drives is attached to it instead.
         """
+        ticking = self._world.get_snapshot().frame + 1
         for v in self._views:
+            v.slot.ticking = ticking
             if v.closed:
                 continue
             if v.free:
-                self._follow(v, resolve, simTime, poseOf, place)
+                self._follow(v, resolve, simTime, poseOf, place, physics)
                 continue
             if v.slot.closed and v.slot.display:
                 v.slot.display = False
@@ -537,7 +558,7 @@ class CarlaViews:
             self._drop(v)
             self._attach(v, actor, simTime)
 
-    def _follow(self, v, resolve, simTime, poseOf, place):
+    def _follow(self, v, resolve, simTime, poseOf, place, physics=None):
         if v.slot.closed and v.slot.display:
             v.slot.display = False
             if v.slot.recorder is None:
@@ -555,6 +576,14 @@ class CarlaViews:
                 v.live = False
                 print("ViewSetup '%s': '%s' left at t=%.2f; waiting for it to return"
                       % (v.slot.name, v.slot.target, simTime))
+            return
+        if physics is not None and physics(v.slot.target):
+            # A predicted pose shakes the car in the frame; a rigid attachment does not.
+            self._drop(v)
+            v.free = v.live = False
+            print("ViewSetup '%s': '%s' is driven by CARLA physics, so its camera is attached, not moved"
+                  % (v.slot.name, v.slot.target))
+            self._attach(v, actor, simTime)
             return
         tf = poseOf(v.slot.target) if poseOf is not None else None
         tf = mountPose(tf if tf is not None else predictedPose(actor, self._step), v.view,
@@ -642,6 +671,8 @@ class CarlaViews:
                          rec.maxQueue, rec.path, rec.cost.text()))
         for v in self._views:
             parts = ['callback %s' % v.slot.callbackCost.text()]
+            if v.slot.relabelled:
+                parts.append('%d images stamped with the frame before, taken as the next' % v.slot.relabelled)
             if self._display is not None and v.slot.name in self._display.cost:
                 parts.append('draw %s' % self._display.cost[v.slot.name].text())
             if v.slot.overlay:

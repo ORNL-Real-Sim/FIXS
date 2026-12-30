@@ -43,8 +43,8 @@ namespace virenv {
 // The OLD code passed a hard-coded (4.8,2.0,1.8) -- a placeholder for the
 // commented-out (length/2,width/2,height/2). 4.8 as a half-length implies a 9.6 m
 // vehicle, so every actor was anchored ~2.4 m too far back. kDefaultExtent below is
-// only a sane passenger-car fallback for the TRANSIENT spawn transform (the actor's
-// bbox isn't queryable until it exists; setVehiclePose overwrites it the same tick).
+// only the spawn transform's fallback (a bbox isn't queryable until the actor exists);
+// traffic is re-posed the same tick, the ego is re-anchored in spawnEgo.
 static const carla::geom::Vector3D kDefaultExtent(2.3f, 1.0f, 0.75f);
 static const float kSpawnOffsetZ = 0.1f;
 
@@ -246,6 +246,13 @@ VehHandle CarlaBackend::spawnEgo(const std::string& blueprintId, const Pose& spa
         return kNoHandle;
     }
     egoActor_ = boost::static_pointer_cast<carla::client::Vehicle>(actor);
+    // A physics ego keeps its spawn pose, so re-anchor it on its real half-length.
+    carla::geom::Vector3D ext = egoActor_->GetBoundingBox().extent;
+    if (ext.x > 0.1f) {
+        tf = BridgeHelper::map_transfrom_Sumo_to_Carla(sumoTransformOf(spawnPose), ext);
+        tf.location.z += 0.3f;
+        egoActor_->SetTransform(tf);
+    }
     egoActor_->SetSimulatePhysics(true);                 // full PhysX: tire contact, dynamics
     (void)tmPort;  // driver (TM autopilot or the EgoDriver module) is wired separately, post-settle
     std::cout << "L0 ego spawned: " << blueprintId << " actor " << egoActor_->GetId()
