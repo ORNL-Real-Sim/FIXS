@@ -56,6 +56,23 @@ def test_cooked_asset_name_follows_the_os():
     assert cooked.catalog_cooked_asset(ent, system="Linux") == EV6 + "_cooked_linux.tar.gz"
 
 
+def test_cook_targets_this_os(monkeypatch, tmp_path):
+    """A Linux editor has no WindowsNoEditor target; the cook used to request it on every OS."""
+    assert cooked.cook_target("Windows") == "WindowsNoEditor"
+    assert cooked.cook_target("Linux") == "LinuxNoEditor"
+    seen = []
+
+    def run(cmd, **_):
+        seen.append(next(c for c in cmd if c.startswith("-targetplatform=")))
+        return 1
+    monkeypatch.setattr(cooked.platform, "system", lambda: "Linux")
+    receipt = {"id": EV6, "asset_dir": "/Game/FIXS/Vehicles/KiaEV6"}
+    with pytest.raises(cooked.CookError):
+        cooked.cook(str(tmp_path), "UE4Editor", "x.uproject", [receipt], str(tmp_path / "o.tar.gz"),
+                    str(tmp_path), "0.9.15", run=run)
+    assert seen == ["-targetplatform=LinuxNoEditor"]
+
+
 @pytest.mark.parametrize("name,ok", [
     ("fixs_vehicle_cook.json", True),
     ("manifests/vehicle.kia.ev6/vehicle.yaml", True),
