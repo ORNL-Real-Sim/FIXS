@@ -535,7 +535,7 @@ class RunTab(QWidget):
         """The rows get the height they need, the log what is left below them."""
         total = sum(self.split.sizes()) or self.split.height()
         self.form.layout().activate()
-        need = self.form.sizeHint().height() + 2 * self.form_scroll.frameWidth() + 8
+        need = self.form.sizeHint().height() + 2 * self.form_scroll.frameWidth() + 24
         self.split.setSizes([min(need, max(total - 120, total // 2)), max(120, total - need)])
 
     def _build_track_extras(self):
