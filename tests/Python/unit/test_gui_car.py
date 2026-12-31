@@ -192,6 +192,19 @@ def test_run_tab_passes_the_picked_car(qapp, tmp_path, monkeypatch):
     rt = win.run_tab
     assert "2023 Kia EV6" in rt.car_text.text() and rt.car_btn.isEnabled()
     assert "--ego" not in rt.request().args()
+    opened = []
+
+    class Dialog:
+        def __init__(self, *a, **k):
+            opened.append(a[1])
+
+        def exec(self):
+            return 0
+    monkeypatch.setattr(gui_app.carview, "CarDialog", Dialog)
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    QTest.mouseClick(rt.car_thumb, Qt.MouseButton.LeftButton)
+    assert opened == [rt.scen["ego_blueprint"]]          # the car picture opens the picker
     core.set_car_choice(str(yaml_path), "vehicle.toyota.rav4_prime", "20,40,85")
     rt._changed()
     args = rt.request().args()
