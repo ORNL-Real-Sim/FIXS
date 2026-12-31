@@ -25,7 +25,7 @@ from . import prefer_system_icu
 
 prefer_system_icu()                     # before the first PySide6 import - see there
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import (QColor,  # noqa: E402
                            QDesktopServices, QFont, QFontDatabase,
                            QPalette, QPixmap, QTextCharFormat, QTextCursor)
@@ -241,16 +241,42 @@ class Card(QFrame):
 
 
 class Picture(QLabel):
-    """A picture that keeps its aspect and redraws crisply at the screen's pixel ratio."""
+    """A picture that keeps its aspect and redraws crisply at the screen's pixel ratio.
+    A left click emits clicked while it is enabled."""
+    clicked = Signal()
 
-    def __init__(self, w, h, parent=None):
+    def __init__(self, w, h, parent=None, fixed=False, clickable=False):
         super().__init__(parent)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumSize(w, h)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if fixed:
+            self.setFixedSize(w, h)
+        else:
+            self.setMinimumSize(w, h)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setWordWrap(True)
         self.setStyleSheet("background: palette(base); border-radius: 6px;")
+        self.clickable = clickable
         self._image = None
+        self._set_cursor()
+
+    def set_clickable(self, on):
+        self.clickable = bool(on)
+        self._set_cursor()
+
+    def _set_cursor(self):
+        on = self.clickable and self.isEnabled()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.clickable and self.isEnabled() and self.rect().contains(
+                e.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.EnabledChange:
+            self._set_cursor()
 
     def set_image(self, img):
         """A QImage/QPixmap, or None to clear."""
@@ -374,32 +400,34 @@ class RunTab(QWidget):
         self.engine_box.currentIndexChanged.connect(self._changed)
         self.app_args.textChanged.connect(self._changed)
 
-        # Car card
-        self.car_card = Card("Car")
-        self.car_thumb = Picture(260, 170)
+        # Car row: the picture opens the car picker
+        self.car_thumb = Picture(232, 140, fixed=True, clickable=True)
+        self.car_thumb.setToolTip("Click to change the car, its paint and plate")
+        self.car_thumb.clicked.connect(self._pick_car)
         self.car_text = QLabel(wordWrap=True)
         self.car_btn = QPushButton("Change car…")
         self.car_btn.clicked.connect(self._pick_car)
-        self.car_card.body.addWidget(self.car_thumb)
-        self.car_card.body.addWidget(self.car_text)
-        self.car_card.body.addStretch(1)
-        self.car_card.body.addWidget(self.car_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        car_info = QVBoxLayout()
+        car_info.setContentsMargins(0, 0, 0, 0)
+        car_info.addWidget(self.car_text)
+        car_info.addStretch(1)
+        car_info.addWidget(self.car_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        self.car_row = QWidget()
+        cr = QHBoxLayout(self.car_row)
+        cr.setContentsMargins(0, 0, 0, 0)
+        cr.setSpacing(12)
+        cr.addWidget(self.car_thumb, 0, Qt.AlignmentFlag.AlignTop)
+        cr.addLayout(car_info, 1)
 
-        # Track card
+        # Track: the right-hand column, the map as tall as the form
         self.track_card = Card("Track")
-        self.track_thumb = Picture(300, 170)
-        self.track_card.body.addWidget(self.track_thumb)
         self.track_card.body.addWidget(self.map_box)
+        self.track_thumb = Picture(300, 220)
+        self.track_card.body.addWidget(self.track_thumb, 1)
         self.track_card.body.addWidget(self.map_info)
         self._build_track_extras()
-        self.track_card.body.addStretch(1)
 
-        cards = QHBoxLayout()
-        cards.setSpacing(12)
-        cards.addWidget(self.car_card, 1)
-        cards.addWidget(self.track_card, 1)
-
-        # Rows under the cards
+        # Rows
         self.driver_text = QLabel(wordWrap=True)
         self.sims_text = QLabel(wordWrap=True)
         self.carla_text = QLabel(wordWrap=True)
@@ -414,6 +442,7 @@ class RunTab(QWidget):
         self.rows.setVerticalSpacing(8)
         self.rows.setColumnStretch(1, 1)
         self._nrows = 0
+        self._row("CAR", self.car_row)
         self._row("CONTROLLER", self.app_box)
         self._row("SCENARIO", self.config_box)
         self._row("DRIVER", self.driver_text)
@@ -461,8 +490,6 @@ class RunTab(QWidget):
         fl = QVBoxLayout(form)
         fl.setContentsMargins(0, 0, 6, 0)
         fl.addWidget(self.setup_note)
-        fl.addLayout(cards)
-        fl.addSpacing(4)
         fl.addLayout(self.rows)
         fl.addWidget(self.adv_toggle)
         fl.addWidget(self.adv_body)
@@ -473,11 +500,14 @@ class RunTab(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(form)
 
+        self.track_card.setMinimumWidth(340)
         body = QSplitter(Qt.Orientation.Horizontal)
         body.addWidget(self.list_panel)
         body.addWidget(scroll)
+        body.addWidget(self.track_card)
         body.setStretchFactor(0, 0)
-        body.setStretchFactor(1, 1)
+        body.setStretchFactor(1, 5)
+        body.setStretchFactor(2, 4)
         body.setChildrenCollapsible(False)
 
         self.log = LogView()
@@ -881,6 +911,7 @@ class RunTab(QWidget):
             else:
                 self.car_thumb.set_message("no preview: the car is downloaded on its first run")
         self.car_btn.setEnabled(bool(own) and not self.runner.running)
+        self.car_thumb.set_clickable(self.car_btn.isEnabled())
         self._refresh_track(cfg)
         self.driver_text.setText(self.scen.get("driver") or style.note("-", self))
         self.sims_text.setText(self.scen.get("summary") or style.note("-", self))
@@ -910,7 +941,7 @@ class RunTab(QWidget):
 
     def _pick_car(self):
         own = self.scen.get("ego_blueprint")
-        if not own:
+        if not own or not self.car_btn.isEnabled():
             return
         dlg = carview.CarDialog(self.vehicles, own, self.scen.get("ego_color"),
                                 ego=self.car["ego"], color=self.car["ego_color"], plate=self.car.get("plate"),
@@ -977,6 +1008,7 @@ class RunTab(QWidget):
     def _set_running(self, on):
         for w in self._run_widgets():
             w.setEnabled(not on)
+        self.car_thumb.set_clickable(not on and bool(self.scen.get("ego_blueprint")))
         if not on:
             self._sync_app_args()
         self.stop_btn.setEnabled(on)
