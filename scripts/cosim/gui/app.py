@@ -541,7 +541,8 @@ class RunTab(QWidget):
     def _fit_log(self):
         """The rows get the height they need, the log what is left below them."""
         total = sum(self.split.sizes()) or self.split.height()
-        need = self.form.sizeHint().height() + 4
+        self.form.layout().activate()
+        need = self.form.sizeHint().height() + 2 * self.form_scroll.frameWidth() + 8
         self.split.setSizes([min(need, max(total - 120, total // 2)), max(120, total - need)])
 
     def _build_track_extras(self):
@@ -965,6 +966,8 @@ class RunTab(QWidget):
         self.driver_text.setText(self.scen.get("driver") or style.note("-", self))
         self.sims_text.setText(self.scen.get("summary") or style.note("-", self))
         self.carla_text.setText(self.win.carla_summary())
+        if self._sized and not self.runner.running:
+            QTimer.singleShot(0, self._fit_log)
 
     def _map_info(self):
         name = self.map_box.currentText().strip()
