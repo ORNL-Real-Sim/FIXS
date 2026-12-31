@@ -18,14 +18,14 @@ open the window.
 
 The top bar picks the **TestRun**, a saved run setup (a combo; **All TestRuns** shows
 the full list beside the form, and the window remembers that choice), and holds
-**Run** / **Stop**. Below it, two cards show the **car** and the **track**, then one
-row each for the controller, scenario, driver, simulators and the machine's
-**CARLA**. The controller is the app's script: a map change switches to a controller
+**Run** / **Stop**. Below it, the left column has one row each for the **car** (its
+picture; a click opens the car picker), controller, scenario, driver, simulators and
+the machine's **CARLA**, with the log under them. The right column is the **track**,
+full height: the map picker and the map, where a click opens the map and route editor. The controller is the app's script: a map change switches to a controller
 that lists the map and keeps the rest, and a controller change keeps the map (and
 the same scenario yaml when the new one offers it). The rows read
 the scenario yaml, so they show what the run will actually do. Options, the bridge
-engine, app arguments and the command sit under **Options and command**. The log
-takes the lower part of the tab and grows when a run starts.
+engine, app arguments and the command sit under **Options and command**.
 
 The tabs stay in step: coming back to the Run tab re-reads the scenario yaml, and
 a CARLA change saved in the Machine tab (or made to `~/.fixs/carla.json` outside
@@ -50,7 +50,7 @@ paint. **Change car…** opens the car picker:
 - A list of the vehicle library's cars and a few stock CARLA cars.
 - A header with a turntable picture (24 views, drag to turn), the headline numbers,
   the paint swatches (the car's factory colours, the scenario's own, or a custom
-  colour) and a plate text with a state style.
+  colour) and a plate text on a real state plate (from the vehicle library) or a plain one.
 - A **data set** selector and one page per subsystem (Powertrain, Battery & energy,
   Brakes & regen, Tires, Aero & road load, Body), laid out like CarMaker's vehicle
   data set. Each backend keeps its own model of a car: the CARLA data set comes from

@@ -266,16 +266,39 @@ def test_an_older_still_is_shown_but_rendered_again(cache):
     assert preview.cached(v) == d and preview.needs_render(v)
 
 
-def test_state_styles_are_drawn_with_the_text_and_chosen_by_spec(cache):
+def _plates(folder):
+    """Two state backgrounds as the library ships them: plates.json + images."""
+    from PIL import Image
+    os.makedirs(folder, exist_ok=True)
+    Image.new("RGB", (600, 300), (24, 35, 81)).save(os.path.join(folder, "TN.jpg"))
+    Image.new("RGB", (600, 300), (230, 238, 246)).save(os.path.join(folder, "IL.jpg"))
+    doc = {"schema": 1, "plates": {
+        "TN": {"name": "Tennessee", "file": "TN.jpg", "box": [0.05, 0.33, 0.95, 0.76], "gap": [0.37, 0.52],
+               "ink": [242, 242, 242]},
+        "IL": {"name": "Illinois", "file": "IL.jpg", "box": [0.06, 0.33, 0.94, 0.78], "ink": [98, 48, 70],
+               "emboss": True},
+        "XX": {"name": "Nowhere", "file": "XX.jpg", "box": [0, 0, 1, 1]}}}
+    json.dump(doc, open(os.path.join(folder, "plates.json"), "w", encoding="utf-8"))
+
+
+def test_state_plates_are_the_library_backgrounds_with_the_text(cache):
     assert preview.plate_spec(None) == (None, None) and preview.plate_spec("ab") == ("AB", None)
     assert preview.plate_spec({"text": "x 1", "style": "IL"}) == ("X 1", "IL")
     assert preview.plate_spec({"text": None, "style": "Atlantis"}) == (None, None)
-    a, b = preview.styled_plate("TN", "AAA"), preview.styled_plate("TN", "BBB")
+    plain = preview.styled_plate("generic", "AAA")
+    assert (preview.styled_plate("TN", "AAA") == plain).all()          # no backgrounds yet: plain
+    assert preview.available_styles() == ["generic"]
+    _plates(str(cache / "plates"))
+    assert preview.available_styles() == ["generic", "IL", "TN"]     # XX: no image, not a style
+    a, b = preview.styled_plate("TN", "AAA 111"), preview.styled_plate("TN", "BBB 222")
     assert a.shape == (preview.PLATE_SIZE[1], preview.PLATE_SIZE[0], 3) and not (a == b).all()
-    assert (a[:int(0.25 * a.shape[0])] == b[:int(0.25 * b.shape[0])]).all()     # same banner
+    assert (a[:int(0.3 * a.shape[0])] == b[:int(0.3 * b.shape[0])]).all()     # only the box changes
+    mid = a[int(0.4 * a.shape[0]):int(0.7 * a.shape[0]), int(0.40 * a.shape[1]):int(0.49 * a.shape[1])]
+    assert (np.abs(mid.astype(int) - (24, 35, 81)).sum(-1) < 30).all()  # the gap stays clear
+    assert (a[0, 0] == (24, 35, 81)).all() or np.abs(a[0, 0].astype(int) - (24, 35, 81)).sum() < 12
     assert not (preview.styled_plate("IL", "AAA") == a).all()
     v = summary.vehicle("vehicle.acme.box")
     d = preview.render(v)
-    assert (preview.plate_image(d, {"text": "AAA", "style": "TN"}) == a).all()
+    assert (preview.plate_image(d, {"text": "AAA 111", "style": "TN"}) == a).all()
     own = preview.compose(d, None)
     assert not (preview.compose(d, None, {"text": None, "style": "GA"}) == own).all()

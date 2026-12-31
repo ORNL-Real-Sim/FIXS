@@ -517,27 +517,36 @@ PLATE_CHARS = 8
 PLATE_SIZE = (1024, 512)
 DEFAULT_PLATE_TEXT = "FIXS 01"
 
-# Procedural plate looks, drawn here from colours and words only (no state artwork or logos).
-# bg: colour stops top to bottom; banner/tag: (words, font, colour); hills: a far ridge colour.
-PLATE_STYLES = {
-    "generic": {"name": "Plain", "bg": [(246, 246, 243)], "ink": (22, 22, 26), "edge": (40, 40, 44)},
-    "IL": {"name": "Illinois", "bg": [(122, 184, 230), (236, 244, 250), (252, 252, 252), (252, 252, 252)],
-           "banner": ("ILLINOIS", "serif", (18, 18, 18)), "ink": (146, 14, 32),
-           "tag": ("Land of Lincoln", "serif", (18, 18, 18)), "edge": (190, 190, 190)},
-    "TN": {"name": "Tennessee", "bg": [(26, 36, 84)], "banner": ("TENNESSEE", "sans", (245, 245, 245)),
-           "ink": (245, 245, 245), "tag": ("THE VOLUNTEER STATE", "sans", (245, 245, 245)),
-           "edge": (245, 245, 245)},
-    "CA": {"name": "California", "bg": [(248, 248, 246)], "banner": ("California", "script", (196, 30, 42)),
-           "ink": (24, 40, 110), "tag": ("dmv.ca.gov", "sans", (24, 40, 110)), "edge": (60, 60, 64)},
-    "VA": {"name": "Virginia", "bg": [(248, 248, 246)], "banner": ("Virginia", "serif", (22, 40, 112)),
-           "ink": (22, 40, 112), "edge": (22, 40, 112)},
-    "GA": {"name": "Georgia", "bg": [(250, 250, 248), (250, 236, 214)], "banner": ("GEORGIA", "sans", (20, 20, 20)),
-           "ink": (20, 20, 20), "edge": (60, 60, 60)},
-    "AZ": {"name": "Arizona", "bg": [(252, 240, 200), (246, 196, 132), (236, 150, 96)],
-           "banner": ("ARIZONA", "sans", (70, 34, 96)), "ink": (112, 22, 42),
-           "tag": ("GRAND CANYON STATE", "sans", (70, 34, 96)), "hills": (178, 140, 188),
-           "edge": (120, 80, 60)},
-}
+# Plate looks: "generic" is drawn here; each state is a real plate from the vehicle library
+# (plates/plates.json, fetched into catalog.plates_dir()) with the user's text lettered on.
+PLATE_STYLES = {"generic": {"name": "Plain"}, "IL": {"name": "Illinois"}, "TN": {"name": "Tennessee"},
+                "CA": {"name": "California"}, "VA": {"name": "Virginia"}, "GA": {"name": "Georgia"},
+                "AZ": {"name": "Arizona"}}
+_PLAIN = {"bg": (246, 246, 243), "ink": (22, 22, 26), "edge": (40, 40, 44)}
+
+
+def plate_templates(folder=None):
+    """{style: entry} of the state plates on this machine (entry["path"] is the image)."""
+    if folder is None:
+        from . import catalog
+        folder = catalog.plates_dir()
+    try:
+        with open(os.path.join(folder, "plates.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for key, e in ((doc or {}).get("plates") or {}).items():
+        path = os.path.join(folder, str((e or {}).get("file") or ""))
+        if key in PLATE_STYLES and key != "generic" and os.path.isfile(path) and len(e.get("box") or ()) == 4:
+            out[key] = dict(e, path=path)
+    return out
+
+
+def available_styles(folder=None):
+    """Style keys that can be drawn here: Plain, then the state plates that are on this machine."""
+    have = plate_templates(folder)
+    return ["generic"] + [k for k in PLATE_STYLES if k in have]
 
 
 def clean_plate_text(text):
@@ -559,6 +568,7 @@ def _font(kind, size):
     from PIL import ImageFont
     fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
     choices = {"plate": (("bahnschrift.ttf", b"Bold Condensed"), ("arialbd.ttf", None)),
+               "stamped": (("bahnschrift.ttf", b"SemiBold Condensed"), ("arialbd.ttf", None)),
                "sans": (("bahnschrift.ttf", b"SemiBold"), ("arialbd.ttf", None)),
                "serif": (("georgia.ttf", None), ("times.ttf", None)),
                "script": (("segoesc.ttf", None), ("BRUSHSCI.TTF", None), ("georgiai.ttf", None))}[kind]
@@ -601,38 +611,66 @@ def _letter(out, box, text, ink, kind="plate", fill=0.86, condense=0.6):
     out[gy:gy + glyphs.height, gx:gx + glyphs.width] = (region * (1 - a) + np.asarray(ink) * a).astype(np.uint8)
 
 
-def styled_plate(style, text=None):
-    """A plate in look `style` (a PLATE_STYLES key) reading `text`, as (H, W, 3) uint8."""
+def _plain_plate(text):
     from PIL import Image, ImageDraw
-    st = PLATE_STYLES[style]
     W, H = PLATE_SIZE
-    stops = np.array(st["bg"], float)
-    t = np.linspace(0, 1, H)[:, None]
-    pos = np.linspace(0, 1, len(stops))
-    col = np.stack([np.interp(t[:, 0], pos, stops[:, c]) for c in range(3)], 1)
-    out = np.repeat(col[:, None, :], W, 1).astype(np.uint8)
-    if st.get("hills"):                              # a far ridge line behind the characters
-        im = Image.fromarray(out)
-        xs = np.linspace(0, W, 9)
-        ys = H * np.array([0.80, 0.70, 0.75, 0.64, 0.72, 0.67, 0.76, 0.69, 0.79])
-        ImageDraw.Draw(im).polygon(list(zip(xs, ys)) + [(W, H), (0, H)], fill=st["hills"])
-        out = np.asarray(im).copy()
-    im = Image.fromarray(out)
+    im = Image.new("RGB", (W, H), _PLAIN["bg"])
     e = max(2, H // 60)
     ImageDraw.Draw(im).rounded_rectangle((e, e, W - 1 - e, H - 1 - e), radius=H // 12,
-                                         outline=st["edge"], width=e)
+                                         outline=_PLAIN["edge"], width=e)
     out = np.asarray(im).copy()
-    if st.get("banner"):
-        words, kind, ink = st["banner"]
-        _letter(out, (int(0.12 * W), int(0.05 * H), int(0.88 * W), int(0.24 * H)), words, ink, kind,
-               fill=0.9, condense=1.0)
-    if st.get("tag"):
-        words, kind, ink = st["tag"]
-        _letter(out, (int(0.2 * W), int(0.83 * H), int(0.8 * W), int(0.95 * H)), words, ink, kind,
-               fill=0.8, condense=1.0)
-    _letter(out, (int(0.06 * W), int(0.27 * H), int(0.94 * W), int(0.80 * H)),
-           clean_plate_text(text) or DEFAULT_PLATE_TEXT, st["ink"])
+    _letter(out, (int(0.06 * W), int(0.22 * H), int(0.94 * W), int(0.78 * H)),
+            clean_plate_text(text) or DEFAULT_PLATE_TEXT, _PLAIN["ink"])
     return out
+
+
+_TEMPLATES = {}
+
+
+def _template_image(path):
+    from PIL import Image
+    key = (path, os.path.getmtime(path))
+    if key not in _TEMPLATES:
+        _TEMPLATES.clear()
+        im = Image.open(path).convert("RGB")
+        if im.width != PLATE_SIZE[0]:
+            im = im.resize((PLATE_SIZE[0], round(im.height * PLATE_SIZE[0] / im.width)), Image.LANCZOS)
+        _TEMPLATES[key] = np.asarray(im)
+    return _TEMPLATES[key]
+
+
+def template_plate(entry, text):
+    """The state plate `entry` (from plate_templates) reading `text`, as (H, W, 3) uint8."""
+    out = np.array(_template_image(entry["path"]))
+    H, W = out.shape[:2]
+    x0, y0, x1, y1 = (int(round(v * s)) for v, s in zip(entry["box"], (W, H, W, H)))
+    ink = tuple(int(c) for c in entry.get("ink") or (20, 20, 20))
+    text = clean_plate_text(text) or DEFAULT_PLATE_TEXT
+    parts = [(x0, x1, text)]
+    gap = entry.get("gap")
+    if gap and " " in text:                      # e.g. Tennessee: letters | tri-star | digits
+        left, right = text.split(" ", 1)
+        g0, g1 = int(gap[0] * W), int(gap[1] * W)
+        parts = [(x0, g0, left), (g1, x1, right)]
+    elif gap:
+        g0, g1 = int(gap[0] * W), int(gap[1] * W)
+        parts = [(x0, g0, text)] if g0 - x0 >= x1 - g1 else [(g1, x1, text)]
+    for a, b, t in parts:
+        if entry.get("emboss"):                  # raised characters: a soft shadow below-right
+            shade = tuple(int(c * 0.45) for c in ink)
+            d = max(2, (y1 - y0) // 45)
+            tmp = out.copy()
+            _letter(tmp, (a + d, y0 + d, b + d, y1 + d), t, shade, "stamped", fill=1.0)
+            out = (out * 0.55 + tmp * 0.45).astype(np.uint8)
+        _letter(out, (a, y0, b, y1), t, ink, "stamped", fill=1.0)
+    return out
+
+
+def styled_plate(style, text=None, folder=None):
+    """A plate in look `style` (a PLATE_STYLES key) reading `text`, as (H, W, 3) uint8. A state
+    whose background is not on this machine falls back to Plain."""
+    entry = plate_templates(folder).get(style) if style != "generic" else None
+    return template_plate(entry, text) if entry else _plain_plate(text)
 
 
 def _text_layout(tex):
