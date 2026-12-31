@@ -3194,6 +3194,20 @@ def parse_ego_color(text):
     return ",".join(str(int(p)) for p in parts)
 
 
+def _ensure_state_plate(plate):
+    """Fetch the vehicle library's state plates when the run asks for one this machine lacks."""
+    style = (plate or {}).get("style") if isinstance(plate, dict) else None
+    if not style or style == "generic":
+        return
+    from vehicles import catalog as vcat, preview as vprev
+    if style in vprev.plate_templates():
+        return
+    print(f"[cosim] fetching the state licence plates from the vehicle library for EgoPlate {style} ...")
+    if style not in vprev.plate_templates() and vcat.fetch_plates(vcat.resolve_repo()) == 0:
+        print(f"[cosim] WARNING: the {style} plate could not be fetched (vehicle library access); "
+              "the ego gets the plain plate")
+
+
 # CarlaSetup.EgoPlate styles (Carla/vehicles/preview.PLATE_STYLES); "own" is the car's design.
 EGO_PLATE_STYLES = ("own", "generic", "IL", "TN", "CA", "VA", "GA", "AZ")
 
@@ -6168,6 +6182,7 @@ def main():
             plate = parse_ego_plate(plate, getattr(args, "ego_plate_style", None))
         if plate:
             ego["EgoPlate"] = plate
+            _ensure_state_plate(plate)
         if ego:
             run_overlay = _merged(run_overlay, {"CarlaSetup": ego})
     if run_overlay and os.path.isfile(config_yaml):

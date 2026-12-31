@@ -281,3 +281,31 @@ def test_backend_applies_the_plate_once_after_the_ego_spawns(monkeypatch):
     assert calls == [(EV6, {"text": "A1", "style": None}, ["X_1"])]
     monkeypatch.setattr(plate, "apply", lambda *a, **k: 1 / 0)
     b._applyEgoPlate(EV6, before)                          # an error is one warning, not a crash
+
+
+def test_state_plates_come_from_the_library_and_only_changed_files_are_fetched(tmp_path, monkeypatch):
+    import json as _json
+    import subprocess
+    monkeypatch.setenv("FIXS_VEHICLE_CACHE", str(tmp_path / "vehicles"))
+    files = {"plates.json": _json.dumps({"schema": 1, "plates": {
+        "TN": {"name": "Tennessee", "file": "TN.jpg", "box": [0.05, 0.33, 0.95, 0.76]}}}).encode(),
+        "TN.jpg": b"jpegbytes"}
+    calls = []
+
+    def run(cmd, **kw):
+        url = cmd[2]
+        calls.append(url)
+        if url.startswith("repos/o/r/contents/plates?"):
+            listing = [{"name": n, "type": "file", "sha": "s-" + n} for n in files] + [{"name": "x", "type": "dir"}]
+            return subprocess.CompletedProcess(cmd, 0, _json.dumps(listing), "")
+        name = url.split("/plates/")[1].split("?")[0]
+        return subprocess.CompletedProcess(cmd, 0, files[name], b"")
+    monkeypatch.setattr(catalog.shutil, "which", lambda _n: "gh")
+    monkeypatch.setattr(catalog.subprocess, "run", run)
+    assert catalog.fetch_plates("o/r") == 1
+    assert open(os.path.join(catalog.plates_dir(), "TN.jpg"), "rb").read() == b"jpegbytes"
+    assert len(calls) == 3
+    calls.clear()
+    assert catalog.fetch_plates("o/r") == 1 and len(calls) == 1      # nothing changed: listing only
+    monkeypatch.setattr(catalog.shutil, "which", lambda _n: None)
+    assert catalog.fetch_plates("o/r") == 1                          # offline: the cached plates
