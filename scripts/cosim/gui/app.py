@@ -403,7 +403,7 @@ class RunTab(QWidget):
         self.app_args.textChanged.connect(self._changed)
 
         # Car row: the picture opens the car picker
-        self.car_thumb = Picture(232, 140, fixed=True, clickable=True)
+        self.car_thumb = Picture(288, 172, fixed=True, clickable=True)
         self.car_thumb.setToolTip("Click to change the car, its paint and plate")
         self.car_thumb.clicked.connect(self._pick_car)
         self.car_text = QLabel(wordWrap=True)
@@ -507,34 +507,42 @@ class RunTab(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(form)
 
+        # Left: the rows over the log; right: the track, full height.
+        self.form = form
+        self.form_scroll = scroll
+        self.log = LogView()
+        self.split = QSplitter(Qt.Orientation.Vertical)
+        self.split.addWidget(scroll)
+        self.split.addWidget(self.log)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setChildrenCollapsible(False)
         self.track_card.setMinimumWidth(340)
         body = QSplitter(Qt.Orientation.Horizontal)
         body.addWidget(self.list_panel)
-        body.addWidget(scroll)
+        body.addWidget(self.split)
         body.addWidget(self.track_card)
         body.setStretchFactor(0, 0)
-        body.setStretchFactor(1, 5)
-        body.setStretchFactor(2, 4)
+        body.setStretchFactor(1, 11)
+        body.setStretchFactor(2, 9)
         body.setChildrenCollapsible(False)
-
-        self.log = LogView()
-        self.split = QSplitter(Qt.Orientation.Vertical)
-        self.split.addWidget(body)
-        self.split.addWidget(self.log)
-        self.split.setStretchFactor(0, 1)
-        self.split.setStretchFactor(1, 0)
         self._sized = False
         lay = QVBoxLayout(self)
         lay.addLayout(top)
-        lay.addWidget(self.split, 1)
+        lay.addWidget(body, 1)
         self.list_btn.setChecked(bool(core.ui_pref("setups_panel", False)))
 
     def showEvent(self, e):
         super().showEvent(e)
-        if not self._sized:                   # the log starts small; a run grows it
+        if not self._sized:
             self._sized = True
-            total = sum(self.split.sizes()) or self.height()
-            self.split.setSizes([total - 120, 120])
+            QTimer.singleShot(0, self._fit_log)
+
+    def _fit_log(self):
+        """The rows get the height they need, the log what is left below them."""
+        total = sum(self.split.sizes()) or self.split.height()
+        need = self.form.sizeHint().height() + 4
+        self.split.setSizes([min(need, max(total - 120, total // 2)), max(120, total - need)])
 
     def _build_track_extras(self):
         """Route row and map buttons under the track picture."""
@@ -568,6 +576,8 @@ class RunTab(QWidget):
     def _show_advanced(self, on):
         self.adv_body.setVisible(on)
         self.adv_toggle.setText(("▾" if on else "▸") + "  Options and command")
+        if self._sized:
+            QTimer.singleShot(0, self._fit_log)
 
     # ------------------------------------------------------------------ data
     def reload(self, select=None):
@@ -1106,8 +1116,7 @@ class RunTab(QWidget):
             return
         self.log.note(f"=== {time.strftime('%H:%M:%S')}  {core.format_command(argv)}")
         self._set_running(True)
-        total = sum(self.split.sizes())
-        self.split.setSizes([int(total * 0.45), int(total * 0.55)])
+        self._fit_log()
 
     def stop(self):
         r = self.runner
