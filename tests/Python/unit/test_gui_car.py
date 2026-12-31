@@ -132,6 +132,7 @@ def box_car(tmp_path, monkeypatch):
     v = tp.summary.vehicle("vehicle.acme.box")
     tp.preview.render(v)
     tp.preview.render_turntable(v, frames=4)
+    tp._plates(str(tmp_path / "vehicles" / "plates"))
     return v
 
 
@@ -153,9 +154,10 @@ def test_dialog_turns_the_car_and_letters_the_plate(qapp, box_car):
     dlg._plate_changed()
     lettered = dlg.plate_pic.pixmap().toImage()
     assert lettered != own
-    dlg.plate_style_box.setCurrentIndex(dlg.plate_style_box.findData("AZ"))
+    assert [dlg.plate_style_box.itemData(i) for i in range(dlg.plate_style_box.count())] ==         [None, "generic", "IL", "TN"]                     # the state plates on this machine
+    dlg.plate_style_box.setCurrentIndex(dlg.plate_style_box.findData("TN"))
     assert dlg.plate_pic.pixmap().toImage() != lettered
-    assert dlg.result_choice(plate=True) == (None, None, {"text": "FIXS", "style": "AZ"})
+    assert dlg.result_choice(plate=True) == (None, None, {"text": "FIXS", "style": "TN"})
 
 
 def test_dialog_hides_plate_and_turning_for_stock_cars(qapp):

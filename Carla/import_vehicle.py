@@ -169,6 +169,7 @@ def bundle_from_library(repo, name):
     if not vehicles:
         sys.exit("[vehicle] no vehicles listed in {}'s catalog.json (gh auth / network?). "
                  "Pass --bundle <zip|dir> for a copy you have.".format(repo))
+    catalog.fetch_plates(repo)               # the state plates the library cars can wear
     if name:
         ent = catalog.entry(vehicles, name)
         if ent is None:

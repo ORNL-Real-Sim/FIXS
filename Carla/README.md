@@ -305,6 +305,14 @@ copy of CARLA's `USDImportTemplates/BaseUSDImportVehicle`, whose empty static-me
 left unused. A bundle prepared before this keeps the plate in the body mesh and its own
 lettering.
 
+**State plates.** A `style` other than `generic` is a real state plate with its serial
+erased, from the vehicle library's `plates/` folder (`plates.json` gives each image, the
+box the text goes in and its ink). FIXS fetches that folder into `~/.fixs/vehicles/plates/`
+when it downloads a library car, when the car picker opens without it, and before a run
+that asks for a state it lacks. Without library access the plate is the plain one, with a
+warning. The images stay in the private library because state plate artwork is not all
+free to redistribute.
+
 A physics ego (`EgoSetup.Dynamics: virenv`) also gets the manifest's physics after it
 spawns; see [ConfigSetup.md](../doc/ConfigSetup.md#carlasetup). Background traffic never
 uses a library vehicle.

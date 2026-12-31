@@ -448,12 +448,12 @@ class CarDialog(QDialog):
             vehicles_modules().PLATE_CHARS))
         self.plate_edit.textEdited.connect(self._plate_typed)
         self.plate_style_box = QComboBox()
-        self.plate_style_box.addItem("Car's own design", None)
-        for key, st in vehicles_modules().PLATE_STYLES.items():
-            self.plate_style_box.addItem(st["name"], key)
-        self.plate_style_box.setCurrentIndex(max(0, self.plate_style_box.findData(self.plate_style)))
-        self.plate_style_box.setToolTip("The plate's look; state looks are drawn here, not copied")
+        self.plate_style_box.setToolTip("The plate: the car's own, a real state plate with your text, or a plain one")
+        self._fill_styles()
         self.plate_style_box.currentIndexChanged.connect(lambda _i: self._plate_changed())
+        self._fetching_plates = False
+        if self.run_async is not None and len(vehicles_modules().available_styles()) < 2:
+            self._fetch_plates()
         self.plate_edit.setPlaceholderText(vehicles_modules().DEFAULT_PLATE_TEXT if self.plate_style
                                            else "its own")
         self.plate_own = QPushButton("Own plate")
@@ -654,7 +654,12 @@ class CarDialog(QDialog):
         self.plate_box.setVisible(bool(v.get("cached")))
         for w in (self.plate_edit, self.plate_style_box, self.plate_own, self.plate_pic):
             w.setVisible(has)
-        if has:
+        if has and getattr(self, "_fetching_plates", False):
+            self.plate_note.setText("Fetching the state plates from the vehicle library …")
+        elif has and len(vehicles_modules().available_styles()) < 2:
+            self.plate_note.setText("State plates come with the vehicle library and could not be fetched "
+                                    "(the Machine tab's map library row helps set up access).")
+        elif has:
             self.plate_note.setText("CARLA letters it on a car built with a plate part; older builds keep their own.")
         elif v.get("cached") and can_render(v):
             self.plate_note.setText("The plate appears once the preview is rendered.")
@@ -672,6 +677,35 @@ class CarDialog(QDialog):
         pm = QPixmap.fromImage(img).scaledToWidth(int(w * dpr), Qt.TransformationMode.SmoothTransformation)
         pm.setDevicePixelRatio(dpr)
         self.plate_pic.setPixmap(pm)
+
+    def _fill_styles(self):
+        """Car's own, Plain, then the state plates on this machine (and the saved one if it is not)."""
+        pv = vehicles_modules()
+        box = self.plate_style_box
+        box.blockSignals(True)
+        box.clear()
+        box.addItem("Car's own design", None)
+        have = pv.available_styles()
+        for key in have:
+            box.addItem(pv.PLATE_STYLES[key]["name"], key)
+        if self.plate_style and self.plate_style not in have:
+            box.addItem(pv.PLATE_STYLES[self.plate_style]["name"] + " (not downloaded: plain)", self.plate_style)
+        box.setCurrentIndex(max(0, box.findData(self.plate_style)))
+        box.blockSignals(False)
+
+    def _fetch_plates(self):
+        """Bring the state plates from the vehicle library in the background."""
+        def fetch():
+            from vehicles import catalog
+            return catalog.fetch_plates(catalog.resolve_repo())
+
+        def done(_n):
+            self._fetching_plates = False
+            self._fill_styles()
+            self._fill_plate(self._vehicle(self.pick))
+            self._refresh_picture()
+        self._fetching_plates = True
+        self.run_async(fetch, done)
 
     def _plate_choice(self):
         if not self.plate_text and not self.plate_style:

@@ -3,7 +3,8 @@
 CARLA retextures only static-mesh components, by Unreal actor name
 (World.apply_color_texture_to_object), so this works on a car whose build gave the plate
 its own component (unreal_build.py, from rig/plate.fbx). The image is drawn here, from the
-same plate looks the car picker shows (preview.plate_texture).
+same plate looks the car picker shows (preview.plate_texture): a real state plate from the
+vehicle library's plates/ folder, or the plain one.
 """
 import os
 
@@ -110,4 +111,8 @@ def apply(world, bp_id, plate, carla, before=None, manifest=None):
         return "WARNING: could not tell the ego's Unreal actor apart; CarlaSetup.EgoPlate ignored"
     img = preview.plate_texture(plate, own_plate_file(m))
     world.apply_color_texture_to_object(name, carla.MaterialParameter.Diffuse, texture_color(img, carla))
-    return "Ego plate %s on %s" % (describe(plate), name)
+    line = "Ego plate %s on %s" % (describe(plate), name)
+    if style and style != "generic" and style not in preview.plate_templates():
+        line += (" - WARNING: the %s plate is not on this machine (fetched with the vehicle library), "
+                 "so it is the plain plate" % preview.PLATE_STYLES[style]["name"])
+    return line
