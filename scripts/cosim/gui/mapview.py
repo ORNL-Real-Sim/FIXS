@@ -553,7 +553,7 @@ class _Compass(QToolButton):
 class _Canvas(QGraphicsView):
     """A map's roads, signals and routes. Scroll zooms around the cursor, drag pans,
     Shift+scroll or right-drag turns the map; the look follows the window theme."""
-    activated = Signal()                   # double-click
+    activated = Signal()                   # a left click that did not pan
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -847,15 +847,15 @@ class _Canvas(QGraphicsView):
             if not t["moved"]:
                 self.right_click(t["pos"], t["global"])
         elif e.button() == Qt.MouseButton.LeftButton and self._drag is not None:
-            self._drag = None
+            d, self._drag = self._drag, None
             self.viewport().unsetCursor()
+            if not d["moved"]:
+                self.activated.emit()
         else:
             return super().mouseReleaseEvent(e)
         e.accept()
 
     def mouseDoubleClickEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton:
-            self.activated.emit()
         e.accept()
 
     def _turn_to(self, pos):
@@ -1558,7 +1558,8 @@ class MapPreview(QWidget):
     app's own route (dashed) and the custom route, with start and end markers.
 
     Scroll zooms, drag pans, Shift+scroll or right-drag turns the map; the compass turns
-    it north up, the corner buttons turn it or fit it. Double-click emits openRequested.
+    it north up, the corner buttons turn it or fit it. A click (on the map or on a message
+    shown instead of it) emits openRequested.
     Items are built once per MapData; set_map() with the same data only redraws routes."""
     openRequested = Signal()
 
@@ -1612,6 +1613,11 @@ class MapPreview(QWidget):
 
     def message(self):
         return self.msg.text() if self.stack.currentWidget() is self.msg else ""
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.stack.currentWidget() is self.msg:
+            self.openRequested.emit()
+        super().mouseReleaseEvent(e)
 
     def has_map(self):
         return self.stack.currentWidget() is self.canvas and self.canvas.data is not None

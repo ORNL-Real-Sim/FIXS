@@ -255,8 +255,19 @@ def test_preview_message_and_map(qt):
     roads = prev.canvas.roads
     prev.set_map(data)
     assert prev.canvas.roads is roads                     # same map: nothing rebuilt
-    prev.canvas.activated.emit()
-    assert seen == [1]
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    QTest.mouseClick(prev.canvas.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(200, 120))
+    assert seen == [1]                                    # a click opens the map
+    vp = prev.canvas.viewport()
+    QTest.mousePress(vp, Qt.MouseButton.LeftButton, pos=QPoint(200, 120))
+    QTest.mouseMove(vp, QPoint(260, 150))
+    QTest.mouseRelease(vp, Qt.MouseButton.LeftButton, pos=QPoint(260, 150))
+    assert seen == [1]                                    # a drag only pans
+    prev.set_message("Pick a map")
+    QTest.mouseClick(prev, Qt.MouseButton.LeftButton, pos=QPoint(100, 100))
+    assert seen == [1, 1]
+    prev.set_map(data)
     prev.canvas.rotate_by(45)
     prev.canvas.fit_north()
     assert prev.canvas.angle() == pytest.approx(0, abs=1e-6)
