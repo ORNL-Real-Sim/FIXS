@@ -141,7 +141,7 @@ class RunRequest:
 
     def __init__(self, setup=None, app=None, map=None, config=None, sumo_gui=None,
                  sumo_only=False, engine=None, fast=False, app_args=None, log=False,
-                 ego=None, ego_color=None, plate=None, extra=()):
+                 ego=None, ego_color=None, plate=None, ego_route=None, extra=()):
         self.setup = setup
         self.app = app
         self.map = map
@@ -155,6 +155,7 @@ class RunRequest:
         self.ego = ego
         self.ego_color = ego_color
         self.plate = plate                 # {"text", "style"}: the ego's licence plate
+        self.ego_route = ego_route        # route file; "" goes back to the app's own route
         self.extra = list(extra)
 
     def args(self):
@@ -186,6 +187,8 @@ class RunRequest:
         if self.plate:
             a += ["--ego-plate", self.plate.get("text") or "",
                   "--ego-plate-style", self.plate.get("style") or "own"]
+        if self.ego_route is not None:
+            a += ["--ego-route", self.ego_route or "none"]
         return a + self.extra
 
 
@@ -277,6 +280,23 @@ def set_car_choice(config, ego, ego_color, plate=None):
         cars[key] = {"ego": ego, "ego_color": ego_color, **({"plate": plate} if plate else {})}
     else:
         cars.pop(key, None)
+    save_gui_state(doc)
+
+
+def route_choice(config, state=None):
+    """The custom ego route file picked in the window for `config`, or None."""
+    return (state if state is not None else load_gui_state()).get("routes", {}).get(
+        os.path.normcase(os.path.abspath(config)) if config else "")
+
+
+def set_route_choice(config, path):
+    doc = load_gui_state()
+    routes = doc.setdefault("routes", {})
+    key = os.path.normcase(os.path.abspath(config)) if config else ""
+    if path:
+        routes[key] = path
+    else:
+        routes.pop(key, None)
     save_gui_state(doc)
 
 
@@ -516,3 +536,101 @@ class Runner:
             proc.kill()
         except OSError:
             pass
+
+
+# --------------------------------------------------------------------------- #
+# The map library (Digital-Twin-Library): access status, sign-in, road files
+# --------------------------------------------------------------------------- #
+GH_INSTALL_URL = "https://cli.github.com"
+
+
+def map_source(engine=ENGINE):
+    """(repo, tag_prefix) of the map library, as a run resolves it."""
+    sys.path.insert(0, os.path.dirname(engine))
+    try:
+        import import_map
+        return import_map.resolve_map_source()
+    finally:
+        sys.path.pop(0)
+
+
+def library_status(repo=None, engine=ENGINE, which=None, run=None, timeout=25):
+    """Can this machine reach the map library? Toolkit-free and slow (calls gh); run it
+    off the UI thread. Returns {"repo", "gh", "signed_in", "account", "can_list",
+    "releases", "detail"}: each step is None when an earlier one failed."""
+    import shutil
+    which = which or shutil.which
+    run = run or subprocess.run
+    if repo is None:
+        try:
+            repo = map_source(engine)[0]
+        except Exception:
+            repo = "ORNL-Real-Sim/Digital-Twin-Library"
+    st = {"repo": repo, "gh": which("gh"), "signed_in": None, "account": None,
+          "can_list": None, "releases": None, "detail": ""}
+    if not st["gh"]:
+        st["detail"] = "The GitHub CLI (gh) is not installed."
+        return st
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WINDOWS else {}
+
+    def gh(*args):
+        try:
+            out = run([st["gh"], *args], stdin=subprocess.DEVNULL, capture_output=True,
+                      text=True, encoding="utf-8", errors="replace", timeout=timeout, **kw)
+            return out.returncode, (out.stdout or "") + (out.stderr or "")
+        except (OSError, subprocess.SubprocessError) as exc:
+            return -1, str(exc)
+
+    rc, text = gh("auth", "status", "-h", "github.com")
+    st["signed_in"] = rc == 0
+    m = re.search(r"account\s+(\S+)", text) or re.search(r"\bas\s+(\S+)", text)
+    if m:
+        st["account"] = m.group(1).strip("()")
+    if rc != 0:
+        st["detail"] = "gh is not signed in to github.com."
+        return st
+    rc, text = gh("release", "list", "-R", repo, "-L", "200", "--json", "tagName")
+    st["can_list"] = rc == 0
+    if rc == 0:
+        try:
+            st["releases"] = len(json.loads(text.strip() or "[]"))
+        except ValueError:
+            st["releases"] = None
+    else:
+        low = text.lower()
+        st["detail"] = ("Signed in, but this account cannot see the library (it is private)."
+                        if "404" in low or "not found" in low
+                        else "The library could not be listed: " + (text.strip().splitlines() or ["?"])[-1])
+    return st
+
+
+def refresh_library(engine=ENGINE):
+    """Re-read the library's map list into ~/.fixs/catalog.json (what --list maps shows).
+    Returns the number of maps it lists. Slow; off the UI thread."""
+    sys.path.insert(0, os.path.dirname(engine))
+    try:
+        import import_map
+        repo, _prefix = import_map.resolve_map_source()
+        return len(import_map.fetch_catalog(repo))
+    finally:
+        sys.path.pop(0)
+
+
+def gh_login_command(gh="gh"):
+    return [gh, "auth", "login", "--web", "-h", "github.com"]
+
+
+def open_gh_login(which=None, popen=None):
+    """Start `gh auth login --web` in a console window of its own and return at once
+    (the Popen). Raises FileNotFoundError when gh is not installed."""
+    import shutil
+    gh = (which or shutil.which)("gh")
+    if not gh:
+        raise FileNotFoundError("gh is not installed")
+    kw = {"creationflags": subprocess.CREATE_NEW_CONSOLE} if IS_WINDOWS else {}
+    return (popen or subprocess.Popen)(gh_login_command(gh), **kw)
+
+
+def fetch_map_args(name):
+    """Engine flags that download map `name`'s road files from the library."""
+    return ["--fetch-map", name]
