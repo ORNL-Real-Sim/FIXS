@@ -381,11 +381,12 @@ def node_slot_for(path, materials_cfg):
 
 # ---------------------------------------------------------------- assemble
 
-def build_parts(chunks, materials, m):
+def build_parts(chunks, materials, m, split_plate=True):
     """(arrays, meta) ready for blender_rig.py, from chunks already in the vehicle frame.
 
     arrays: npz-able {v<i>, n<i>, t<i>, f<i>} per (bone, slot) part.
-    meta: {parts, wheels, slots, slot_info, size}.
+    meta: {parts, plate_parts, wheels, slots, slot_info, size}. With `split_plate` the
+    licence plate is listed in plate_parts, out of the body's parts and slots.
     """
     src, mats_cfg = m["source"], m["materials"]
     wheel_of, wheel_boxes = wheel_of_chunks(chunks, src["wheels"])
@@ -445,7 +446,7 @@ def build_parts(chunks, materials, m):
                                "color": list(info.get("color") or [0.8, 0.8, 0.8, 1.0]),
                                "texture": texture, "look": look}
 
-    arrays, out_parts = {}, []
+    arrays, out_parts, plate_parts = {}, [], []
     for i, ((bone, slot), (P, N, UV)) in enumerate(sorted(parts.items())):
         if not len(P):
             continue
@@ -457,10 +458,14 @@ def build_parts(chunks, materials, m):
         arrays["n%d" % i] = uniq[:, 3:6].astype(np.float32)
         arrays["t%d" % i] = uniq[:, 6:8].astype(np.float32)
         arrays["f%d" % i] = np.asarray(inv).reshape(-1, 3).astype(np.int32)
-        out_parts.append({"idx": i, "bone": bone, "slot": slot, "tris": int(len(P))})
-    meta = {"parts": out_parts, "wheels": [wheels[b] for b in sorted(wheels)],
+        part = {"idx": i, "bone": bone, "slot": slot, "tris": int(len(P))}
+        # the plate becomes its own static mesh, the only kind CARLA can retexture at run time
+        (plate_parts if split_plate and slot == PLATE_SLOT and bone == BASE_BONE else out_parts).append(part)
+    slots = sorted({p["slot"] for p in out_parts + plate_parts})
+    meta = {"parts": out_parts, "plate_parts": plate_parts,
+            "wheels": [wheels[b] for b in sorted(wheels)],
             "slots": sorted({p["slot"] for p in out_parts}),
-            "slot_info": [slot_info[s] for s in sorted({p["slot"] for p in out_parts})],
+            "slot_info": [slot_info[s] for s in slots],
             "size": (hi - lo).tolist()}
     return arrays, meta
 
@@ -480,5 +485,5 @@ def measure(meta):
         "track_rear_m": float(rl[1] - rr[1]),
         "wheel_radius_m": float(np.mean([(s[0] + s[2]) / 4 for s in sizes])),
         "wheel_width_m": float(np.mean([s[1] for s in sizes])),
-        "triangles": int(sum(p["tris"] for p in meta["parts"])),
+        "triangles": int(sum(p["tris"] for p in meta["parts"] + meta.get("plate_parts", []))),
     }

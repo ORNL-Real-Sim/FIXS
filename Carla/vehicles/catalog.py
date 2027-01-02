@@ -236,6 +236,49 @@ def fetch_catalog(repo):
     return [], None
 
 
+PLATES_PATH = "plates"                      # the library folder of state plate backgrounds
+
+
+def plates_dir():
+    return os.path.join(home(), "plates")
+
+
+def fetch_plates(repo, ref="main", timeout=60):
+    """Bring the library's state plate backgrounds (plates/) into plates_dir(), fetching only
+    files whose git sha changed. Returns the number of plates on this machine afterwards;
+    what is cached stays when gh or the network fails."""
+    dest = plates_dir()
+    gh = shutil.which("gh")
+    if gh:
+        try:
+            out = subprocess.run([gh, "api", "repos/{}/contents/{}?ref={}".format(repo, PLATES_PATH, ref)],
+                                 capture_output=True, text=True, timeout=timeout)
+            listing = json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else []
+            shas = _load_json(os.path.join(dest, ".shas.json")) or {}
+            os.makedirs(dest, exist_ok=True)
+            for ent in listing if isinstance(listing, list) else []:
+                name = ent.get("name") or ""
+                if ent.get("type") != "file" or not name or name.startswith(".") or "/" in name:
+                    continue
+                if shas.get(name) == ent.get("sha") and os.path.isfile(os.path.join(dest, name)):
+                    continue
+                raw = subprocess.run([gh, "api", "repos/{}/contents/{}/{}?ref={}".format(repo, PLATES_PATH, name, ref),
+                                      "-H", "Accept: application/vnd.github.raw"],
+                                     capture_output=True, timeout=timeout)   # bytes: images
+                if raw.returncode == 0 and raw.stdout:
+                    tmp = os.path.join(dest, name + ".part")
+                    with open(tmp, "wb") as fh:
+                        fh.write(raw.stdout)
+                    os.replace(tmp, os.path.join(dest, name))
+                    shas[name] = ent.get("sha")
+            with open(os.path.join(dest, ".shas.json"), "w", encoding="utf-8") as fh:
+                json.dump(shas, fh, indent=1)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    doc = _load_json(os.path.join(dest, "plates.json")) or {}
+    return len(doc.get("plates") or {}) if isinstance(doc, dict) else 0
+
+
 def resolve_repo(repo=None, app_root=None):
     """Explicit repo, else `vehicle_repo=` in the app's fixs_sources.txt, else DEFAULT_REPO."""
     if repo:

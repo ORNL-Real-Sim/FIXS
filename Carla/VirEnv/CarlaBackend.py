@@ -127,6 +127,7 @@ class CarlaBackend(IVirEnvBackend):
         self._egoActor = None            # EgoMode >= 1: the CARLA-driven ego
         #: (vehId, blueprint id or '', color or '') for an ego the traffic simulator drives (#470)
         self._mirroredEgo = None
+        self._egoPlate = None
         #: True between spawning the ego and CARLA's first snapshot of it. The
         #: actor exists on the client the instant try_spawn_actor returns, but
         #: its transform reads the ORIGIN until a tick delivers a snapshot --
@@ -373,12 +374,15 @@ class CarlaBackend(IVirEnvBackend):
         # corrects both in this same step, before world.tick.
         actor = None if mirroredEgo else self._takeSpare(bpId)
         if actor is None:
+            before = self._namesBeforeSpawn() if mirroredEgo else None
             actor = self._world.try_spawn_actor(bp, carlaTf)
             if actor is None:
                 if self._verbose:
                     print('[Warning] Failed to spawn actor (vClass=%s)' % vClass)
                 return kNoHandle
             actor.set_simulate_physics(False)
+            if mirroredEgo:
+                self._applyEgoPlate(bpId, before)
 
         h = int(actor.id)
         self._actors[h] = actor
@@ -682,16 +686,39 @@ class CarlaBackend(IVirEnvBackend):
         return self._lastApplied.get(h)
 
     # --- L0+ ego ownership (EgoMode >= 1) ----------------------------------
-    def setMirroredEgo(self, vehId, blueprintId='', color=''):
-        """Show the traffic-driven ego `vehId` as `blueprintId` (if given) in `color` (if given)."""
-        self._mirroredEgo = (vehId, blueprintId, color) if (blueprintId or color) else None
+    def setMirroredEgo(self, vehId, blueprintId='', color='', plate=None):
+        """Show the traffic-driven ego `vehId` as `blueprintId` (if given) in `color` (if given),
+        with licence plate `plate` (CarlaSetup.EgoPlate, if given)."""
+        self._mirroredEgo = (vehId, blueprintId, color) if (blueprintId or color or plate) else None
+        self._egoPlate = plate or None
 
-    def spawnEgo(self, blueprintId, spawnPose, tmPort, color='', physics=None):
+    def _namesBeforeSpawn(self):
+        """World.get_names_of_all_objects() before an ego spawn that gets a plate, else None."""
+        if not self._egoPlate:
+            return None
+        try:
+            return self._world.get_names_of_all_objects()
+        except RuntimeError:
+            return None
+
+    def _applyEgoPlate(self, bpId, before):
+        """Letter the just-spawned ego's plate; one line either way, never an error."""
+        if not self._egoPlate:
+            return
+        try:
+            from Carla.vehicles import plate as vplate
+            line = vplate.apply(self._world, bpId, self._egoPlate, carla, before)
+        except Exception as exc:     # a plate must never stop a run
+            line = 'WARNING: CarlaSetup.EgoPlate not applied (%s: %s)' % (type(exc).__name__, exc)
+        if line:
+            print(line, file=sys.stderr if line.startswith('WARNING') else sys.stdout)
+
+    def spawnEgo(self, blueprintId, spawnPose, tmPort, color='', physics=None, plate=None):
         """Spawn the ego with PHYSICS ON. The driver is wired separately.
 
         ``color`` is CarlaSetup.EgoColor ("R,G,B" or ""); ``physics`` a library
         vehicle's manifest physics plan (Carla/vehicles/manifest.physics_plan), applied
-        right after spawning.
+        right after spawning; ``plate`` CarlaSetup.EgoPlate ({text, style} or None).
         """
         if self._world is None:
             return kNoHandle
@@ -715,11 +742,15 @@ class CarlaBackend(IVirEnvBackend):
             self._sumoTransformOf(spawnPose), _kDefaultExtent)
         tf.location.z += 0.3        # drop-in margin: physics ON, it settles on its tires
 
+        if plate:
+            self._egoPlate = plate
+        before = self._namesBeforeSpawn()
         actor = self._world.try_spawn_actor(bp, tf)
         if actor is None:
             self.logError('Ego spawn failed (spawn point blocked?)')
             return kNoHandle
         self._egoActor = actor
+        self._applyEgoPlate(blueprintId, before)
         self._egoActor.set_simulate_physics(True)     # full PhysX: tire contact, dynamics
         if physics:
             from Carla.vehicles.manifest import apply_physics

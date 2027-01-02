@@ -109,6 +109,34 @@ def shared_master(job, name, textured):
     return m
 
 
+# the texture parameter World.apply_color_texture_to_object sets (it also tries "Difuse")
+PLATE_TEXTURE_PARAM = "BaseColor"
+
+
+def plate_master(job):
+    """The plate's master: base colour straight from a "BaseColor" texture parameter, so a run can
+    swap it with apply_color_texture_to_object, plus Metallic/Roughness/Specular scalars."""
+    name = "M_FIXS_VehiclePlate"
+    path = "{}/{}".format(job["shared"], name)
+    if eal.does_asset_exist(path):
+        return unreal.load_asset(path)
+    m = at.create_asset(name, job["shared"], unreal.Material, unreal.MaterialFactoryNew())
+    m.set_editor_property("two_sided", True)
+    tex = mel.create_material_expression(m, unreal.MaterialExpressionTextureSampleParameter2D, -600, -250)
+    tex.set_editor_property("parameter_name", PLATE_TEXTURE_PARAM)
+    _connect(tex, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+    for i, (pname, dv, prop) in enumerate([("Metallic", 0.0, unreal.MaterialProperty.MP_METALLIC),
+                                          ("Roughness", 0.9, unreal.MaterialProperty.MP_ROUGHNESS),
+                                          ("Specular", 0.1, unreal.MaterialProperty.MP_SPECULAR)]):
+        sc = mel.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -600, 200 + 120 * i)
+        sc.set_editor_property("parameter_name", pname)
+        sc.set_editor_property("default_value", dv)
+        _connect(sc, "", prop)
+    mel.recompile_material(m)
+    save(path)
+    return m
+
+
 def material_instance(job, name, parent):
     path = "{}/{}".format(job["dest"], name)
     mi = unreal.load_asset(path) if eal.does_asset_exist(path) else at.create_asset(
@@ -155,6 +183,15 @@ def build_materials(job):
             mi = must_load(stock["glass"])
         elif role == "light_glass":
             mi = must_load(stock["light_glass"])
+        elif role == "plate" and job.get("plate_fbx"):
+            tex = texmap.get(s.get("texture"))
+            mi = material_instance(job, "MI_{}_{}".format(job["asset_name"], s["slot"][2:]), plate_master(job))
+            mel.clear_all_material_instance_parameters(mi)   # drop the body master's Tex/BaseColor values
+            if tex is not None:
+                mel.set_material_instance_texture_parameter_value(mi, PLATE_TEXTURE_PARAM, tex)
+            for p, k in (("Metallic", "metallic"), ("Roughness", "roughness"), ("Specular", "specular")):
+                if look.get(k) is not None:
+                    mel.set_material_instance_scalar_parameter_value(mi, p, float(look[k]))
         else:
             tex = texmap.get(s.get("texture"))
             mi = material_instance(job, "MI_{}_{}".format(job["asset_name"], s["slot"][2:]),
@@ -199,6 +236,49 @@ def import_skeletal(job):
     if not sks:
         raise RuntimeError("skeletal mesh import produced no SkeletalMesh: {}".format(paths))
     return sks[0]
+
+
+def import_plate(job, mats):
+    """rig/plate.fbx as static mesh SM_<asset>_Plate, without collision, in the plate material."""
+    ui = unreal.FbxImportUI()
+    for k, v in dict(import_mesh=True, import_as_skeletal=False, import_materials=False,
+                     import_textures=False, import_animations=False,
+                     mesh_type_to_import=unreal.FBXImportType.FBXIT_STATIC_MESH).items():
+        ui.set_editor_property(k, v)
+    sd = ui.get_editor_property("static_mesh_import_data")
+    for k, v in dict(combine_meshes=True, auto_generate_collision=False, convert_scene=True,
+                     convert_scene_unit=True, generate_lightmap_u_vs=False,
+                     normal_import_method=unreal.FBXNormalImportMethod.FBXNIM_IMPORT_NORMALS).items():
+        sd.set_editor_property(k, v)
+    t = unreal.AssetImportTask()
+    for k, v in dict(filename=job["plate_fbx"], destination_path=job["dest"],
+                     destination_name="SM_{}_Plate".format(job["asset_name"]), automated=True,
+                     replace_existing=True, save=False, options=ui).items():
+        t.set_editor_property(k, v)
+    at.import_asset_tasks([t])
+    sms = [x for x in (unreal.load_asset(p) for p in t.get_editor_property("imported_object_paths"))
+           if isinstance(x, unreal.StaticMesh)]
+    if not sms:
+        raise RuntimeError("plate import produced no StaticMesh from {}".format(job["plate_fbx"]))
+    sm = sms[0]
+    slots = list(sm.get_editor_property("static_materials"))
+    for sl in slots:
+        mi = mats.get(str(sl.get_editor_property("material_slot_name")))
+        if mi is not None:
+            sl.set_editor_property("material_interface", mi)
+    sm.set_editor_property("static_materials", slots)
+    bb = sm.get_bounds()
+    res["plate"] = {"mesh": sm.get_path_name(),
+                    "slots": [str(sl.get_editor_property("material_slot_name")) for sl in slots],
+                    "origin_cm": [bb.origin.x, bb.origin.y, bb.origin.z],
+                    "extent_cm": [bb.box_extent.x, bb.box_extent.y, bb.box_extent.z]}
+    return sm
+
+
+def _component_template(bp_path, name):
+    """The blueprint's own SCS template of component `name`, or None."""
+    leaf = bp_path.rsplit("/", 1)[1]
+    return unreal.find_object(None, "{}.{}_C:{}_GEN_VARIABLE".format(bp_path, leaf, name))
 
 
 def physics_asset(job, sk):
@@ -247,12 +327,24 @@ def wheel_bp(job, src, name, steer_deg):
     return dst
 
 
-def vehicle_bp(job, sk, front_path, rear_path):
+def vehicle_bp(job, sk, front_path, rear_path, plate_sm=None):
     stock = job["stock"]
     name = "BP_" + job["asset_name"]
     dst = "{}/{}".format(job["dest"], name)
-    if eal.does_asset_exist(dst):  # reused: the VehicleFactory entry references this class
+    plate_part = job.get("plate_component")
+    exists = eal.does_asset_exist(dst)
+    plan = factory.blueprint_plan(exists, exists and _component_template(dst, plate_part) is not None,
+                                  plate_sm is not None)
+    res["blueprint_plan"] = plan
+    if plan == "rebuild":
+        # Python cannot add a component to a blueprint, so a plate needs the parts_pawn copy
+        log("rebuilding {} from {} to give it a {} component".format(dst, stock["parts_pawn"], plate_part))
+        eal.delete_asset(dst)
+        unreal.SystemLibrary.collect_garbage()
+    if plan == "reuse":  # the VehicleFactory entry references this class
         bp = unreal.load_asset(dst)
+    elif plan in ("duplicate", "rebuild"):
+        bp = eal.duplicate_asset(stock["parts_pawn"], dst)
     else:
         f = unreal.BlueprintFactory()
         f.set_editor_property("parent_class", eal.load_blueprint_class(stock["base_pawn"]))
@@ -260,7 +352,13 @@ def vehicle_bp(job, sk, front_path, rear_path):
     lib = getattr(unreal, "BlueprintEditorLibrary", None)
     if lib is not None and hasattr(lib, "compile_blueprint"):
         lib.compile_blueprint(bp)
+    part = _component_template(dst, plate_part) if plate_part else None
+    if part is not None:
+        part.set_static_mesh(plate_sm)
+        res["plate_component"] = {"name": plate_part, "mesh": plate_sm.get_path_name() if plate_sm else None}
     cdo, tmpl = cdo_of(dst), cdo_of(stock["template_vehicle"])
+    if part is not None:
+        cdo.set_editor_property("constraint_component_names", [])  # parts_pawn's door constraints
     mesh = cdo.get_editor_property("mesh")
     mesh.set_editor_property("skeletal_mesh", sk)
     mesh.set_editor_property("anim_class", eal.load_blueprint_class(stock["anim_class"]))
@@ -395,12 +493,13 @@ def run(job):
     res["bounds_cm"] = {"origin": [bb.origin.x, bb.origin.y, bb.origin.z],
                         "extent": [bb.box_extent.x, bb.box_extent.y, bb.box_extent.z]}
     physics_asset(job, sk)
+    plate_sm = import_plate(job, mats) if job.get("plate_fbx") else None
     stock = job["stock"]
     front = wheel_bp(job, stock["front_wheel"], "BP_{}_FrontWheel".format(job["asset_name"]),
                      job["wheels"]["max_steer_deg"])
     rear = wheel_bp(job, stock["rear_wheel"], "BP_{}_RearWheel".format(job["asset_name"]),
                     job["wheels"]["rear_max_steer_deg"])
-    cls_path = vehicle_bp(job, sk, front, rear)
+    cls_path = vehicle_bp(job, sk, front, rear, plate_sm)
     res["dir_saved"] = bool(eal.save_directory(job["dest"], only_if_is_dirty=False, recursive=True))
     res["class_path"] = cls_path
     ok = res["dir_saved"]

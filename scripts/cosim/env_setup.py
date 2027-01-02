@@ -117,11 +117,83 @@ def load_config():
     return cfg if mode in ("packaged", "source") and cfg.get("carla_root") else None
 
 
+def _remember(known, cfg):
+    """Record cfg's CARLA folders under its mode in `known`."""
+    mode = (cfg or {}).get("mode")
+    if mode in ("source", "packaged") and cfg.get("carla_root"):
+        ent = {"carla_root": cfg["carla_root"]}
+        if mode == "source" and cfg.get("ue4_root"):
+            ent["ue4_root"] = cfg["ue4_root"]
+        known[mode] = ent
+
+
 def save_config(cfg):
+    """Write carla.json. `known` keeps the folders of every CARLA mode used before, so
+    switching between a source build and a packaged release never loses a path."""
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        old = {}
+    known = dict(old.get("known") or {})
+    _remember(known, old)
+    _remember(known, cfg)
+    cfg = dict(cfg)
+    if known:
+        cfg["known"] = known
+    if old.get("carla_res") and "carla_res" not in cfg:
+        cfg["carla_res"] = old["carla_res"]
     os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
     print(f"[setup] saved CARLA env -> {CONFIG_PATH}")
+
+
+def find_carla_installs(roots=None):
+    """CARLA folders found in the usual places, two levels deep:
+    {"packaged": [carla_root], "source": [{"carla_root", "ue4_root" or None}]}."""
+    if roots is None:
+        home = os.path.expanduser("~")
+        roots = [home, os.path.join(home, "Documents"), os.path.join(home, "Downloads")]
+        if platform.system() == "Windows":
+            roots += [f"{d}:\\" for d in "CDE"] + [r"C:\src_ext", r"C:\Program Files"]
+        else:
+            roots += ["/opt"]
+    found = {"packaged": [], "source": []}
+    engines = []
+
+    def look(d):
+        if packaged_exe(d) and not os.path.basename(d).lower().endswith("noeditor"):
+            found["packaged"].append(os.path.normpath(d))
+        if os.path.isfile(os.path.join(d, "Unreal", "CarlaUE4", "CarlaUE4.uproject")):
+            found["source"].append({"carla_root": os.path.normpath(d), "ue4_root": None})
+        if os.path.isfile(source_paths(d, d)[1]):
+            engines.append(os.path.normpath(d))
+
+    seen = set()
+    for root in roots:
+        try:
+            kids = [os.path.join(root, k) for k in os.listdir(root)]
+        except OSError:
+            continue
+        for d in kids:
+            if not os.path.isdir(d) or d.lower() in seen:
+                continue
+            seen.add(d.lower())
+            look(d)
+            if len(os.path.splitdrive(root)[1].strip("\/")) > 0:      # one level deeper, not under a drive root
+                try:
+                    for k in os.listdir(d):
+                        dd = os.path.join(d, k)
+                        if os.path.isdir(dd) and dd.lower() not in seen:
+                            seen.add(dd.lower())
+                            look(dd)
+                except OSError:
+                    pass
+    for src in found["source"]:
+        src["ue4_root"] = next((e for e in engines if os.path.dirname(e) == os.path.dirname(src["carla_root"])),
+                               engines[0] if engines else None)
+    return found
 
 
 # The CARLA window size, carla.json "carla_res" as "WxH", passed on every launch.

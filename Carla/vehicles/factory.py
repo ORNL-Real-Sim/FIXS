@@ -1,4 +1,5 @@
-"""Edits to CARLA's VehicleFactory `Vehicles` array, as plain dicts.
+"""Edits to CARLA's VehicleFactory `Vehicles` array, as plain dicts, and how the vehicle
+blueprint itself is made (blueprint_plan).
 
 Stdlib only: the Unreal editor script imports this file from its own directory, so the
 merge rules run (and are unit-tested) outside Unreal, and the editor only converts
@@ -8,6 +9,17 @@ merge rules run (and are unit-tested) outside Unreal, and the editor only conver
 FIELDS = ("make", "model", "class_", "number_of_wheels", "generation", "object_type",
           "base_type", "special_type", "has_dynamic_doors", "has_lights",
           "recommended_colors", "supported_drivers")
+
+
+def blueprint_plan(exists, has_plate_part, plate):
+    """How unreal_build makes the vehicle blueprint: "reuse" it, "create" a BaseVehiclePawn child,
+    "duplicate" the parts pawn (it has the component the plate goes in), or "rebuild" (delete an
+    older blueprint that lacks that component, then duplicate)."""
+    if not plate:
+        return "reuse" if exists else "create"
+    if not exists:
+        return "duplicate"
+    return "reuse" if has_plate_part else "rebuild"
 
 
 class FactoryError(Exception):

@@ -1,10 +1,11 @@
 """Blender side of prep_vehicle.py. Run headless; never open a downloaded .blend with this.
 
-  blender --background --disable-autoexec --factory-startup --python blender_rig.py -- rig <work_dir> <out.fbx> <decimate>
+  blender --background --disable-autoexec --factory-startup --python blender_rig.py -- rig <work_dir> <out.fbx> <decimate> [<plate.fbx>]
   blender --background --disable-autoexec --factory-startup --python blender_rig.py -- dump <model> <format> <work_dir>
 
 rig:  reads <work_dir>/parts.npz + parts.json (mesh.build_parts), builds the mesh bound to
-      CARLA's 4-wheel skeleton (Vehicle_Base + four wheel bones, rigid weights), exports FBX.
+      CARLA's 4-wheel skeleton (Vehicle_Base + four wheel bones, rigid weights), exports FBX;
+      the licence plate (parts.json plate_parts), if any, as a separate static-mesh FBX.
 dump: imports an FBX / glTF / OBJ and writes its triangles as dump.npz + dump.json, the
       chunk format mesh.read_npz_dump reads, plus its textures under <work_dir>/textures.
 """
@@ -20,19 +21,17 @@ BONES = ["Vehicle_Base", "Wheel_Front_Left", "Wheel_Front_Right", "Wheel_Rear_Ri
 CM = 100.0
 
 
-def rig(work, out_fbx, decimate):
-    data = np.load(os.path.join(work, "parts.npz"))
-    with open(os.path.join(work, "parts.json"), "r", encoding="utf-8") as fh:
-        meta = json.load(fh)
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    scene = bpy.context.scene
-    # 1 BU = 1 cm, so no bone carries a x100 scale into Unreal
-    scene.unit_settings.system, scene.unit_settings.scale_length = "METRIC", 0.01
+FBX_AXES = dict(apply_scale_options="FBX_SCALE_NONE", axis_forward="-Z", axis_up="Y",
+                mesh_smooth_type="OFF", use_mesh_modifiers=False, add_leaf_bones=False,
+                primary_bone_axis="Y", secondary_bone_axis="X", bake_anim=False,
+                use_armature_deform_only=True, path_mode="STRIP")
 
-    slots = meta["slots"]
+
+def mesh_object(name, data, parts, slots):
+    """A mesh object of `parts` (in cm, one material per slot) and its per-vertex bone index."""
     V, N, UV, F, M, B = [], [], [], [], [], []
     base = 0
-    for p in meta["parts"]:
+    for p in parts:
         i = p["idx"]
         v, n, t, f = data["v%d" % i], data["n%d" % i], data["t%d" % i], data["f%d" % i]
         V.append(v); N.append(n); UV.append(t); F.append(f + base)
@@ -41,8 +40,6 @@ def rig(work, out_fbx, decimate):
         base += len(v)
     V, N, UV, F, M, B = map(np.concatenate, (V, N, UV, F, M, B))
     V = V * CM
-
-    name = os.path.splitext(os.path.basename(out_fbx))[0]
     me = bpy.data.meshes.new(name)
     me.vertices.add(len(V)); me.vertices.foreach_set("co", V.ravel())
     me.loops.add(F.size); me.loops.foreach_set("vertex_index", F.ravel())
@@ -51,11 +48,36 @@ def rig(work, out_fbx, decimate):
     me.uv_layers.new(name="UVMap").data.foreach_set("uv", UV[F.ravel()].ravel())
     me.update(calc_edges=True)
     for s in slots:
-        me.materials.append(bpy.data.materials.new(s))
+        me.materials.append(bpy.data.materials.get(s) or bpy.data.materials.new(s))
     me.normals_split_custom_set_from_vertices([tuple(x) for x in N])
-
     ob = bpy.data.objects.new(name, me)
-    scene.collection.objects.link(ob)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob, me, B
+
+
+def export_plate(meta, data, plate_fbx):
+    """The licence plate as a static mesh FBX, in the same frame as the body's."""
+    ob, me, _ = mesh_object(os.path.splitext(os.path.basename(plate_fbx))[0], data,
+                            meta["plate_parts"], sorted({p["slot"] for p in meta["plate_parts"]}))
+    bpy.ops.object.select_all(action="DESELECT")
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    bpy.ops.export_scene.fbx(filepath=plate_fbx, use_selection=True, object_types={"MESH"}, **FBX_AXES)
+    return {"fbx": plate_fbx, "triangles": len(me.polygons)}
+
+
+def rig(work, out_fbx, decimate, plate_fbx=None):
+    data = np.load(os.path.join(work, "parts.npz"))
+    with open(os.path.join(work, "parts.json"), "r", encoding="utf-8") as fh:
+        meta = json.load(fh)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    # 1 BU = 1 cm, so no bone carries a x100 scale into Unreal
+    scene.unit_settings.system, scene.unit_settings.scale_length = "METRIC", 0.01
+
+    name = os.path.splitext(os.path.basename(out_fbx))[0]
+    ob, me, B = mesh_object(name, data, meta["parts"], meta["slots"])
+    slots = meta["slots"]
     for bi, b in enumerate(BONES):
         ob.vertex_groups.new(name=b).add(np.nonzero(B == bi)[0].tolist(), 1.0, "REPLACE")
 
@@ -92,13 +114,12 @@ def rig(work, out_fbx, decimate):
     bpy.context.view_layer.objects.active = rigob
     os.makedirs(os.path.dirname(os.path.abspath(out_fbx)), exist_ok=True)
     bpy.ops.export_scene.fbx(filepath=out_fbx, use_selection=True, object_types={"ARMATURE", "MESH"},
-                             apply_scale_options="FBX_SCALE_NONE", axis_forward="-Z", axis_up="Y",
-                             mesh_smooth_type="OFF", use_mesh_modifiers=False, add_leaf_bones=False,
-                             primary_bone_axis="Y", secondary_bone_axis="X", bake_anim=False,
-                             use_armature_deform_only=True, path_mode="STRIP")
+                             **FBX_AXES)
     stats = {"fbx": out_fbx, "bytes": os.path.getsize(out_fbx), "vertices": len(me.vertices),
              "triangles": sum(len(p.vertices) - 2 for p in me.polygons), "slots": len(slots),
              "decimate": decimate}
+    if plate_fbx and meta.get("plate_parts"):
+        stats["plate"] = export_plate(meta, data, plate_fbx)
     print("[blender_rig] " + json.dumps(stats))
     with open(os.path.join(work, "rig_stats.json"), "w", encoding="utf-8") as fh:
         json.dump(stats, fh, indent=1)
@@ -195,7 +216,7 @@ def dump(model, fmt, work):
 def main():
     args = sys.argv[sys.argv.index("--") + 1:]
     if args[0] == "rig":
-        rig(args[1], args[2], float(args[3]))
+        rig(args[1], args[2], float(args[3]), args[4] if len(args) > 4 else None)
     elif args[0] == "dump":
         dump(args[1], args[2], args[3])
     else:

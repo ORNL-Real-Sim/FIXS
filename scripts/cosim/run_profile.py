@@ -75,6 +75,8 @@ SLOTS = [
     ("engine", "engine"),
     ("carla", "CARLA"),
     ("sumo", "SUMO"),
+    # Last, so adding it renumbered no existing row; shown only when the scenario has an ego.
+    ("ego", "vehicle"),
 ]
 SLOT_KEYS = [k for k, _ in SLOTS]
 
@@ -121,6 +123,8 @@ def visible_slots(carla_cfg=None, derived=None):
         drop.add("carla")
     if _engine_row_hidden(derived):
         drop.add("engine")
+    if (derived or {}).get("sumo_only") or not (derived or {}).get("ego_yaml"):
+        drop.add("ego")
     return [(k, l) for k, l in SLOTS if k not in drop]
 
 
@@ -400,6 +404,17 @@ def _fmt(slot, rec, carla_cfg, derived=None):
         pending = "" if host else "  (default; written when the yaml is generated)"
         return (f"{mode} ({where})  ->  {host or '127.0.0.1'}:"
                 f"{port or 2000}{whose}{pending}")
+    if slot == "ego":
+        own = derived.get("ego_yaml")
+        pick = rec.get("ego")
+        paint = f", paint {rec['ego_color']}" if rec.get("ego_color") else ""
+        plate = rec.get("ego_plate") or {}
+        if plate:
+            paint += f", plate {plate.get('text') or '(own letters)'}" + (
+                f" ({plate['style']})" if plate.get("style") else "")
+        if not pick or pick == own:
+            return f"{own:<26} (the scenario's own){paint}"
+        return f"{pick:<26} (instead of the scenario's {own}){paint}"
     if slot == "sumo":
         # No SUMO timestep here: it is the FIXS exchange period, fixed by the
         # protocol. The tick and the pacing come from the yaml via `derived`, so this

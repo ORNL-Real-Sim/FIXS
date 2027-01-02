@@ -261,7 +261,7 @@ def main(argv=None):
     core.egoId_ = egoId if virEnvOwnsEgo else ''
     if not virEnvOwnsEgo:
         backend.setMirroredEgo(egoId, cs['EgoBlueprint'] if cs['EgoBlueprintSet'] else '',
-                               cs['EgoColor'])
+                               cs['EgoColor'], cs['EgoPlate'])
     core.egoType_ = ''
     core.trafficLayerIP_ = cs['CarlaClientIP']
     core.vehDataPort_ = cs['CarlaClientPort']
@@ -781,7 +781,7 @@ def _bringUpEgo(cs, backend, egoDriver, world, virEnvOwnsEgo, useFixsDriver,
     deferred ego therefore settles inside the co-sim ticks instead.
     """
     if backend.spawnEgo(cs['EgoBlueprint'], sp, cs['TrafficManagerPort'],
-                        color=cs['EgoColor'], physics=egoPhysics) == kNoHandle:
+                        color=cs['EgoColor'], physics=egoPhysics, plate=cs['EgoPlate']) == kNoHandle:
         print('ego spawn failed', file=sys.stderr)
         return False
 
