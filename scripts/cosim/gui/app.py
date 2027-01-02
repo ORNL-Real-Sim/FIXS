@@ -25,7 +25,7 @@ from . import prefer_system_icu
 
 prefer_system_icu()                     # before the first PySide6 import - see there
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import (QColor,  # noqa: E402
                            QDesktopServices, QFont, QFontDatabase,
                            QPainter, QPalette, QPixmap, QTextCharFormat, QTextCursor)
@@ -1869,7 +1869,18 @@ class MainWindow(QMainWindow):
                 time.sleep(0.1)
             if r.running:
                 r.kill()
+        core.set_ui_pref("window", bytes(self.saveGeometry().toHex()).decode())
         event.accept()
+
+    def place(self):
+        """Where the window was last closed, else 90 % of the screen, centred."""
+        saved = core.ui_pref("window")
+        if isinstance(saved, str) and self.restoreGeometry(QByteArray.fromHex(saved.encode())):
+            return
+        avail = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        w, h = int(avail.width() * 0.9), int(avail.height() * 0.9)
+        self.resize(w, h)
+        self.move(avail.center().x() - w // 2, avail.center().y() - h // 2)
 
 
 def main(engine=None, backend=None):
@@ -1877,7 +1888,6 @@ def main(engine=None, backend=None):
     app.setApplicationName("FIXS")
     style.apply(app)
     win = MainWindow(engine=engine, backend=backend)
-    avail = app.primaryScreen().availableGeometry()
-    win.resize(min(1280, int(avail.width() * 0.92)), min(880, int(avail.height() * 0.9)))
+    win.place()
     win.show()
     return app.exec()
