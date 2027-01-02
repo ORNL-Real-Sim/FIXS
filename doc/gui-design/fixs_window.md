@@ -21,7 +21,7 @@ the full list beside the form, and the window remembers that choice), and holds
 **Run** / **Stop**. Below it, the left column has one row each for the **car** (its
 picture; a click opens the car picker), controller, scenario, driver, simulators and
 the machine's **CARLA**, with the log under them. The right column is the **track**,
-full height: the map picker and the map, where a click opens the map and route editor. The controller is the app's script: a map change switches to a controller
+full height: the map picker and the map, where a click opens the map and route editor. Dragging the line between the columns gives either side more room, and the window remembers it. The controller is the app's script: a map change switches to a controller
 that lists the map and keeps the rest, and a controller change keeps the map (and
 the same scenario yaml when the new one offers it). The rows read
 the scenario yaml, so they show what the run will actually do. Options, the bridge

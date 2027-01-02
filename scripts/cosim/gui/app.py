@@ -28,7 +28,7 @@ prefer_system_icu()                     # before the first PySide6 import - see 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import (QColor,  # noqa: E402
                            QDesktopServices, QFont, QFontDatabase,
-                           QPalette, QPixmap, QTextCharFormat, QTextCursor)
+                           QPainter, QPalette, QPixmap, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QApplication,  # noqa: E402
                                QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFormLayout, QFrame, QGridLayout,
@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (QApplication,  # noqa: E402
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QPlainTextEdit, QPushButton,
-                               QRadioButton, QSplitter, QTabWidget, QTreeWidget,
+                               QRadioButton, QSplitter, QSplitterHandle, QTabWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import carview, core, style  # noqa: E402
@@ -238,6 +238,29 @@ class Card(QFrame):
         self.body.setContentsMargins(14, 10, 14, 12)
         self.body.setSpacing(6)
         self.body.addWidget(style.caption(title.upper()))
+
+
+class _GripHandle(QSplitterHandle):
+    """A splitter handle drawn as a thin line, so the divider can be found and dragged."""
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        c = style.muted(self)
+        c.setAlpha(140 if self.underMouse() else 70)
+        p.setPen(c)
+        x = self.width() // 2
+        p.drawLine(x, 8, x, self.height() - 8)
+
+    def enterEvent(self, e):
+        self.update()
+
+    def leaveEvent(self, e):
+        self.update()
+
+
+class _ColumnSplitter(QSplitter):
+    def createHandle(self):
+        return _GripHandle(self.orientation(), self)
 
 
 class Picture(QLabel):
@@ -518,7 +541,7 @@ class RunTab(QWidget):
         self.split.setStretchFactor(1, 1)
         self.split.setChildrenCollapsible(False)
         self.track_card.setMinimumWidth(340)
-        body = QSplitter(Qt.Orientation.Horizontal)
+        body = _ColumnSplitter(Qt.Orientation.Horizontal)
         body.addWidget(self.list_panel)
         body.addWidget(self.split)
         body.addWidget(self.track_card)
@@ -526,6 +549,14 @@ class RunTab(QWidget):
         body.setStretchFactor(1, 11)
         body.setStretchFactor(2, 9)
         body.setChildrenCollapsible(False)
+        body.setHandleWidth(9)
+        body.handle(2).setCursor(Qt.CursorShape.SplitHCursor)
+        body.handle(2).setToolTip("Drag to give the rows or the map more room")
+        self._col_timer = QTimer(self, singleShot=True, interval=400)
+        self._col_timer.timeout.connect(self._save_columns)
+        self._col_timer.timeout.connect(self._fit_log)
+        body.splitterMoved.connect(lambda *_: self._col_timer.start())
+        self.body_split = body
         self._sized = False
         lay = QVBoxLayout(self)
         lay.addLayout(top)
@@ -536,13 +567,32 @@ class RunTab(QWidget):
         super().showEvent(e)
         if not self._sized:
             self._sized = True
+            self._restore_columns()
             QTimer.singleShot(0, self._fit_log)
+
+    def _restore_columns(self):
+        """Put the rows/map divider back where it was last dragged."""
+        share = core.ui_pref("map_share")
+        if not isinstance(share, (int, float)) or not 0.2 <= share <= 0.8:
+            return
+        sizes = self.body_split.sizes()
+        both = sizes[1] + sizes[2]
+        if both > 0:
+            self.body_split.setSizes([sizes[0], round(both * (1 - share)), round(both * share)])
+
+    def _save_columns(self):
+        sizes = self.body_split.sizes()
+        both = sizes[1] + sizes[2]
+        if both > 0:
+            core.set_ui_pref("map_share", round(sizes[2] / both, 3))
 
     def _fit_log(self):
         """The rows get the height they need, the log what is left below them."""
         total = sum(self.split.sizes()) or self.split.height()
         self.form.layout().activate()
-        need = self.form.sizeHint().height() + 2 * self.form_scroll.frameWidth() + 24
+        # Wrapped labels make the minimum taller than the size hint.
+        need = max(self.form.minimumSizeHint().height(), self.form.sizeHint().height())
+        need += 2 * self.form_scroll.frameWidth() + 8
         self.split.setSizes([min(need, max(total - 120, total // 2)), max(120, total - need)])
 
     def _build_track_extras(self):
