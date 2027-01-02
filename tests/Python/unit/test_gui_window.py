@@ -218,6 +218,65 @@ def test_the_rows_and_map_divider_is_remembered(win, qapp):
     assert abs(s2[2] / (s2[1] + s2[2]) - 0.3) < 0.05
 
 
+def test_the_wheel_scrolls_past_a_drop_down_until_it_is_clicked(qapp):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QComboBox, QLineEdit, QScrollArea, QVBoxLayout, QWidget
+    from gui import style
+    style.apply(qapp)
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    inner = QWidget()
+    lay = QVBoxLayout(inner)
+    other = QLineEdit()
+    box = QComboBox()
+    box.addItems(["SUMO", "VISSIM"])
+    lay.addWidget(other)
+    lay.addWidget(box)
+    lay.addSpacing(2000)
+    area.setWidget(inner)
+    area.resize(300, 300)
+    area.show()
+    other.setFocus()
+    qapp.processEvents()
+
+    def wheel():
+        pos = QPointF(box.width() / 2, box.height() / 2)
+        QApplication.sendEvent(box, QWheelEvent(
+            pos, QPointF(box.mapToGlobal(pos.toPoint())), QPoint(0, 0), QPoint(0, -120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+        qapp.processEvents()
+
+    assert box.focusPolicy() == Qt.FocusPolicy.StrongFocus
+    wheel()
+    assert box.currentText() == "SUMO"
+    assert area.verticalScrollBar().value() > 0
+    box.setFocus()
+    wheel()
+    assert box.currentText() == "VISSIM"
+    area.close()
+
+
+def test_the_window_opens_where_it_was_closed(qapp, monkeypatch):
+    from gui import core
+    first = gui_app.MainWindow(engine="run_cosim.py", backend=FakeBackend())
+    first.place()
+    avail = first.screen().availableGeometry()
+    assert first.width() >= min(int(avail.width() * 0.85), first.minimumSizeHint().width())
+    first.show()
+    qapp.processEvents()
+    first.close()
+    saved = core.ui_pref("window")
+    assert saved == bytes(first.saveGeometry().toHex()).decode()
+    seen = []
+    monkeypatch.setattr(gui_app.MainWindow, "restoreGeometry",
+                        lambda self, data: seen.append(bytes(data.toHex()).decode()) or True)
+    again = gui_app.MainWindow(engine="run_cosim.py", backend=FakeBackend())
+    again.place()
+    assert seen == [saved]
+    again.close()
+
+
 class TwoControllers(FakeBackend):
     """A second controller for the MLK maps that offers the same scenario yaml."""
 
