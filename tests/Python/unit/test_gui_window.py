@@ -198,6 +198,26 @@ def test_setups_list_is_optional_and_mirrors_the_combo(win):
     assert rt.request().setup == "uga_default"
 
 
+def test_the_rows_and_map_divider_is_remembered(win, qapp):
+    from gui import core
+    rt = win.run_tab
+    win.resize(1400, 900)
+    win.show()
+    _pump(qapp, lambda: rt.body_split.sizes()[2] > 0)
+    sizes = rt.body_split.sizes()
+    both = sizes[1] + sizes[2]
+    rt.body_split.moveSplitter(sizes[0] + round(both * 0.7), 2)
+    rt._col_timer.timeout.emit()
+    assert abs(core.ui_pref("map_share") - 0.3) < 0.05
+    again = gui_app.MainWindow(engine="run_cosim.py", backend=FakeBackend())
+    again.resize(1400, 900)
+    again.show()
+    _pump(qapp, lambda: again.run_tab.body_split.sizes()[2] > 0)
+    s2 = again.run_tab.body_split.sizes()
+    again.close()
+    assert abs(s2[2] / (s2[1] + s2[2]) - 0.3) < 0.05
+
+
 class TwoControllers(FakeBackend):
     """A second controller for the MLK maps that offers the same scenario yaml."""
 
