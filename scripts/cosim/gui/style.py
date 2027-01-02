@@ -8,9 +8,10 @@ Rules every screen follows (the audit in tests/Python/unit/test_gui_style.py che
     on a dark background,
   * long text wraps or is elided with a tooltip; nothing is silently cut.
 """
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QFont, QPalette
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QSizePolicy
+from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QLabel,
+                               QSizePolicy)
 
 BASE_PT = 10
 
@@ -29,6 +30,29 @@ def apply(app):
     if f.pointSizeF() < BASE_PT:
         f.setPointSizeF(BASE_PT)
     app.setFont(f)
+    if getattr(app, "_fixs_wheel_guard", None) is None:
+        app._fixs_wheel_guard = WheelGuard(app)
+        app.installEventFilter(app._fixs_wheel_guard)
+
+
+class WheelGuard(QObject):
+    """The wheel over a drop-down or number box scrolls the panel around it; the value only
+    changes by wheel once the field has been clicked."""
+
+    FIELDS = (QComboBox, QAbstractSpinBox)
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.Type.Polish and isinstance(obj, self.FIELDS):
+            obj.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        elif t == QEvent.Type.Wheel and isinstance(obj, self.FIELDS) and not obj.hasFocus():
+            area = obj.parentWidget()
+            while area is not None and not isinstance(area, QAbstractScrollArea):
+                area = area.parentWidget()
+            if area is not None:
+                QApplication.sendEvent(area.verticalScrollBar(), ev)
+            return True
+        return False
 
 
 def _pal(widget=None):
